@@ -5,7 +5,7 @@ import { lookupBarcode, isValidBarcode } from './openfoodfacts.js';
 import { scanOnce, stopScanning, scannerAvailable, cameraErrorMessage } from './scanner.js';
 import { itemsToCsv, csvToItems } from './csv.js';
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const STORE_KEY = 'pst-data-v1';
 const DEFAULT_KITS = ['Grab bag', 'Vehicle kit', 'Home power & light', 'Comms', 'First aid'];
 const FOOD_CATEGORIES = ['Tinned', 'Dry goods', 'Freeze-dried', 'Snacks', 'Drinks', 'Other'];
@@ -107,14 +107,16 @@ function events() {
   return db.items.filter((i) => i.date).map((i) => ({ item: i, date: i.date, type: EVENT_TYPE[i.type] }))
     .sort((a, b) => a.date.localeCompare(b.date));
 }
+const kitOf = (i) => (i.type === 'kit' ? (i.kit || 'Other') : (i.kit || ''));
+const packedItems = () => db.items.filter((i) => kitOf(i));
 function kitNames() {
   const set = new Set(DEFAULT_KITS);
-  byType('kit').forEach((i) => i.kit && set.add(i.kit));
+  db.items.forEach((i) => i.kit && set.add(i.kit));
   return [...set];
 }
 const bar = (days, colour) => `<div class="bar"><div style="width:${Math.max(2, Math.min(100, Math.round(days / db.settings.targetDays * 100)))}%;background:${colour}"></div></div>`;
 const shortBy = (d) => d >= db.settings.targetDays ? 'Target met' : `${Math.ceil(db.settings.targetDays - d)} days short`;
-const itemSub = (i) => [i.type === 'water' && i.litresEach ? `${i.qty ?? 1} × ${i.litresEach} L` : `${i.qty ?? 1}${i.size ? ' × ' + i.size : ''}`, i.type === 'kit' ? i.kit : i.location].filter(Boolean).join(' · ');
+const itemSub = (i) => [i.type === 'water' && i.litresEach ? `${i.qty ?? 1} × ${i.litresEach} L` : `${i.qty ?? 1}${i.size ? ' × ' + i.size : ''}`, i.kit || i.location].filter(Boolean).join(' · ');
 
 /* ================= UI state ================= */
 
@@ -240,7 +242,7 @@ function viewKit() {
   const due = kit.filter((i) => i.date && i.date >= t && daysUntil(i.date) <= 14).length;
   const ok = kit.length - overdue - due;
   const groups = {};
-  kit.forEach((i) => (groups[i.kit || 'Other'] ||= []).push(i));
+  packedItems().forEach((i) => (groups[kitOf(i)] ||= []).push(i));
   const kits = Object.keys(groups).sort();
   const intervals = kit.filter((i) => i.intervalMonths).sort((a, b) => (a.date || '9').localeCompare(b.date || '9'));
   return `${header('Kit', `${kits.length} kit${kits.length === 1 ? '' : 's'} · ${kit.length} item${kit.length === 1 ? '' : 's'}`, addBtn('kit'))}
@@ -263,7 +265,7 @@ function viewKit() {
 }
 
 function viewKitDetail(name) {
-  const items = byType('kit').filter((i) => (i.kit || 'Other') === name).sort((a, b) => a.name.localeCompare(b.name));
+  const items = packedItems().filter((i) => kitOf(i) === name).sort((a, b) => (a.type === 'kit') - (b.type === 'kit') || a.name.localeCompare(b.name));
   const done = items.filter((i) => ui.checks.has(i.id)).length;
   const last = items.map((i) => i.lastChecked).filter(Boolean).sort().pop();
   return `<a class="link-btn" href="#/kit" style="align-self:flex-start">${ICON.back} Kit</a>
@@ -271,16 +273,16 @@ function viewKitDetail(name) {
   ${items.length ? `<div class="card">
     <div class="between"><strong style="font-size:14px">Kit check</strong><span class="big" style="font-size:20px;color:var(--sand)">${done} / ${items.length}</span></div>
     <div class="bar"><div style="width:${Math.round(done / items.length * 100)}%;background:var(--green)"></div></div>
-    <div class="tiny muted">Tick each item once it is present, in date and working. Completing the check sets each ticked item's next check from its interval.</div>
+    <div class="tiny muted">Tick each item once it is present, in date and working. Completing the check sets each ticked equipment item's next check from its interval. Food and water keep their own expiry dates.</div>
   </div>
   <div class="stack">${items.map((i) => `<div class="check-wrap"><button class="list-row check-row" data-action="toggle-check" data-id="${i.id}" aria-pressed="${ui.checks.has(i.id)}">
       <span class="box">${ui.checks.has(i.id) ? ICON.tick : ''}</span>
-      <span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([i.notes, i.intervalMonths ? `every ${i.intervalMonths} mo` : ''].filter(Boolean).join(' · ') || itemSub(i))}</span></span>
+      <span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([i.type === 'food' ? 'Food' : i.type === 'water' ? 'Water' : '', i.notes, i.type === 'kit' && i.intervalMonths ? `every ${i.intervalMonths} mo` : ''].filter(Boolean).join(' · ') || itemSub(i))}</span></span>
       ${dateChip(i)}</button>
       <a class="icon-btn edit-btn" href="#/edit/${i.id}" aria-label="Edit ${esc(i.name)}">${ICON.edit}</a></div>`).join('')}</div>
   <button class="btn ${done ? 'btn-primary' : 'btn-secondary'} btn-block" data-action="complete-check" data-kit="${esc(name)}" ${done ? '' : 'disabled'}>${done === items.length ? 'Complete kit check' : done ? `Save check (${done} of ${items.length} ticked)` : 'Tick items to check them off'}</button>`
   : '<div class="empty">No items in this kit.</div>'}
-  <a class="btn btn-secondary" href="#/add/kit/${encodeURIComponent(name)}">Add item to ${esc(name)}</a>`;
+  <div class="grid2"><a class="btn btn-secondary" href="#/add/kit/${encodeURIComponent(name)}">Add equipment</a><a class="btn btn-secondary" href="#/add/food/${encodeURIComponent(name)}">Add food</a></div>`;
 }
 
 function viewCalendar() {
@@ -363,6 +365,7 @@ function viewForm() {
     <div class="field"><label for="f-interval">Check / service</label><select id="f-interval" data-field="intervalMonths">
       ${[['', 'No interval'], ['1', 'Monthly'], ['3', 'Every 3 months'], ['6', 'Every 6 months'], ['12', 'Yearly']].map(([v, l]) => `<option value="${v}" ${String(d.intervalMonths ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}
     </select></div></div>${datalist('dl-kit', kitNames())}` : ''}
+  ${kit ? '' : `${field('kit', 'Packed in a kit (optional)', 'list="dl-kit" placeholder="e.g. Grab bag"')}${datalist('dl-kit', kitNames())}`}
   <div class="grid2">
     ${field('date', food ? 'Expiry date' : water ? 'Rotate by' : 'Next check', '', 'date')}
     ${field('location', 'Location', 'list="dl-loc" placeholder="Garage"')}
@@ -538,7 +541,7 @@ function saveDraft() {
     kcalPerUnit: d.type === 'food' ? num(d.kcalPerUnit) : null,
     category: d.type === 'food' ? String(d.category || '').trim() : '',
     litresEach: d.type === 'water' ? num(d.litresEach) : null,
-    kit: d.type === 'kit' ? (String(d.kit || '').trim() || 'Other') : '',
+    kit: d.type === 'kit' ? (String(d.kit || '').trim() || 'Other') : String(d.kit || '').trim(),
     intervalMonths: d.type === 'kit' ? num(d.intervalMonths) : null,
     date: d.date || '', location: String(d.location || '').trim(),
     barcode: String(d.barcode || '').trim(), lastChecked: d.lastChecked || '',
@@ -600,7 +603,7 @@ document.addEventListener('click', async (e) => {
   const A = el.dataset.action;
   switch (A) {
     case 'food-tab': ui.foodTab = el.dataset.tab; if (location.hash !== '#/food') location.hash = '#/food'; else rerender(); break;
-    case 'set-type': ui.draft = { ...blankDraft(el.dataset.type), name: ui.draft.name, qty: ui.draft.qty, date: ui.draft.date, location: ui.draft.location, notes: ui.draft.notes }; ui.lookup = { status: 'idle' }; ui.filled = new Set(); rerender(); break;
+    case 'set-type': ui.draft = { ...blankDraft(el.dataset.type), name: ui.draft.name, qty: ui.draft.qty, date: ui.draft.date, location: ui.draft.location, notes: ui.draft.notes, kit: ui.draft.kit }; ui.lookup = { status: 'idle' }; ui.filled = new Set(); rerender(); break;
     case 'scan': startScan(); break;
     case 'scan-cancel': stopScanning(true); document.getElementById('scanner').hidden = true; break;
     case 'lookup': doLookup(ui.draft.barcode); break;
@@ -611,7 +614,7 @@ document.addEventListener('click', async (e) => {
     case 'toggle-check': { const id = el.dataset.id; ui.checks.has(id) ? ui.checks.delete(id) : ui.checks.add(id); rerender(); break; }
     case 'complete-check': {
       const t = todayISO(); let n = 0;
-      db.items.forEach((i) => { if (ui.checks.has(i.id)) { i.lastChecked = t; if (i.intervalMonths) i.date = addMonths(t, i.intervalMonths); n++; } });
+      db.items.forEach((i) => { if (ui.checks.has(i.id)) { i.lastChecked = t; if (i.type === 'kit' && i.intervalMonths) i.date = addMonths(t, i.intervalMonths); n++; } });
       save(); ui.checks.clear(); toast(`${n} item${n === 1 ? '' : 's'} checked`); rerender(); break;
     }
     case 'cal-day': ui.calSel = el.dataset.date; rerender(); break;
