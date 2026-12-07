@@ -5,7 +5,7 @@ import { lookupBarcode, isValidBarcode } from './openfoodfacts.js';
 import { scanOnce, stopScanning, scannerAvailable, cameraErrorMessage } from './scanner.js';
 import { itemsToCsv, csvToItems } from './csv.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const STORE_KEY = 'pst-data-v1';
 const DEFAULT_KITS = ['Grab bag', 'Vehicle kit', 'Home power & light', 'Comms', 'First aid'];
 const FOOD_CATEGORIES = ['Tinned', 'Dry goods', 'Freeze-dried', 'Snacks', 'Drinks', 'Other'];
@@ -86,7 +86,8 @@ const ICON = {
   ok: '<svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:#8FB573;stroke-width:2.2"><path d="M5 12l5 5 9-10"/></svg>',
   info: '<svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:#E8A33D;stroke-width:2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg>',
   scan: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3"/><path d="M7 8v8M10 8v8M13 8v8M16 8v8"/></svg>',
-  tick: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>'
+  tick: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>'
 };
 
 /* ================= derived data ================= */
@@ -272,10 +273,11 @@ function viewKitDetail(name) {
     <div class="bar"><div style="width:${Math.round(done / items.length * 100)}%;background:var(--green)"></div></div>
     <div class="tiny muted">Tick each item once it is present, in date and working. Completing the check sets each ticked item's next check from its interval.</div>
   </div>
-  <div class="stack">${items.map((i) => `<button class="list-row check-row" data-action="toggle-check" data-id="${i.id}" aria-pressed="${ui.checks.has(i.id)}">
+  <div class="stack">${items.map((i) => `<div class="check-wrap"><button class="list-row check-row" data-action="toggle-check" data-id="${i.id}" aria-pressed="${ui.checks.has(i.id)}">
       <span class="box">${ui.checks.has(i.id) ? ICON.tick : ''}</span>
       <span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([i.notes, i.intervalMonths ? `every ${i.intervalMonths} mo` : ''].filter(Boolean).join(' · ') || itemSub(i))}</span></span>
-      ${dateChip(i)}</button>`).join('')}</div>
+      ${dateChip(i)}</button>
+      <a class="icon-btn edit-btn" href="#/edit/${i.id}" aria-label="Edit ${esc(i.name)}">${ICON.edit}</a></div>`).join('')}</div>
   <button class="btn ${done ? 'btn-primary' : 'btn-secondary'} btn-block" data-action="complete-check" data-kit="${esc(name)}" ${done ? '' : 'disabled'}>${done === items.length ? 'Complete kit check' : done ? `Save check (${done} of ${items.length} ticked)` : 'Tick items to check them off'}</button>`
   : '<div class="empty">No items in this kit.</div>'}
   <a class="btn btn-secondary" href="#/add/kit/${encodeURIComponent(name)}">Add item to ${esc(name)}</a>`;

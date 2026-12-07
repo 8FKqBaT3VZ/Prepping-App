@@ -2,7 +2,7 @@
  * App files are cached on install and served cache-first.
  * Open Food Facts lookups are never cached here (the app keeps its own copy).
  * Bump CACHE when any app file changes so phones pick up the new version. */
-const CACHE = 'pst-v1.0.0';
+const CACHE = 'pst-v1.0.1';
 const FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'csv.js', 'scanner.js', 'openfoodfacts.js',
   'manifest.webmanifest', 'vendor/zxing-browser.min.js',

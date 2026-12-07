@@ -103,6 +103,9 @@ a.card, button.card { text-decoration: none; color: var(--text); text-align: lef
 .scan-btn { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 14px 16px; border-radius: 14px; border: 1px dashed #6E7A60; background: var(--bar); color: var(--text); cursor: pointer; text-align: left; }
 .scan-btn svg { width: 28px; height: 28px; color: var(--sand); }
 
+.check-wrap { display: flex; align-items: stretch; gap: 8px; }
+.check-wrap .check-row { flex: 1; min-width: 0; }
+.check-wrap .edit-btn { height: auto; min-height: 56px; width: 48px; }
 .check-row[aria-pressed="true"] { border-color: #6E8A57; }
 .box { flex-shrink: 0; width: 24px; height: 24px; border-radius: 6px; border: 2px solid #7A8270; display: flex; align-items: center; justify-content: center; }
 .check-row[aria-pressed="true"] .box { background: var(--green); border-color: var(--green); }
