@@ -1,0 +1,3 @@
+# Never commit data exports: they contain your inventory
+*.csv
+.DS_Store

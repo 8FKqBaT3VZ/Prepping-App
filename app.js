@@ -1,0 +1,668 @@
+/* Prepping Supply Tracker — offline web app.
+ * All data stays on this device (localStorage). No account, no server.
+ */
+import { lookupBarcode, isValidBarcode } from './openfoodfacts.js';
+import { scanOnce, stopScanning, scannerAvailable, cameraErrorMessage } from './scanner.js';
+import { itemsToCsv, csvToItems } from './csv.js';
+
+const VERSION = '1.0.0';
+const STORE_KEY = 'pst-data-v1';
+const DEFAULT_KITS = ['Grab bag', 'Vehicle kit', 'Home power & light', 'Comms', 'First aid'];
+const FOOD_CATEGORIES = ['Tinned', 'Dry goods', 'Freeze-dried', 'Snacks', 'Drinks', 'Other'];
+const DEFAULT_SETTINGS = { household: 4, targetDays: 30, kcalPerPerson: 2000, litresPerDay: 3 };
+
+/* ================= storage ================= */
+
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (d && Array.isArray(d.items)) return { items: d.items, settings: { ...DEFAULT_SETTINGS, ...d.settings }, lastExport: d.lastExport || null };
+  } catch { /* fall through */ }
+  return { items: [], settings: { ...DEFAULT_SETTINGS }, lastExport: null };
+}
+let db = load();
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); }
+  catch { toast('Could not save — device storage is full'); }
+}
+// Ask the browser not to clear our data under storage pressure.
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
+
+/* ================= helpers ================= */
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n) => String(n).padStart(2, '0');
+const isoOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todayISO = () => isoOf(new Date());
+const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+function addDays(iso, n) { const d = parseISO(iso); d.setDate(d.getDate() + n); return isoOf(d); }
+function addMonths(iso, n) {
+  const d = parseISO(iso); const day = d.getDate();
+  d.setDate(1); d.setMonth(d.getMonth() + n);
+  d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
+  return isoOf(d);
+}
+const daysUntil = (iso) => Math.round((parseISO(iso) - parseISO(todayISO())) / 86400000);
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function fmtDate(iso, withYear) {
+  const d = parseISO(iso);
+  const y = withYear || d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '';
+  return `${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}${y}`;
+}
+function relDays(n) {
+  if (n === 0) return 'today';
+  if (n === 1) return 'tomorrow';
+  if (n === -1) return 'yesterday';
+  return n > 0 ? `in ${n} days` : `${-n} days ago`;
+}
+function tone(iso) {
+  if (!iso) return 'none';
+  const n = daysUntil(iso);
+  return n < 0 ? 'urgent' : n <= 14 ? 'soon' : 'ok';
+}
+const fmtNum = (n) => Math.round(n).toLocaleString('en-GB');
+const num = (v) => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+
+const DATE_WORD = { food: 'Exp', water: 'Rotate', kit: 'Check' };
+function dateChip(it) {
+  if (!it.date) return '<span class="chip none">No date</span>';
+  const n = daysUntil(it.date);
+  const word = n < 0 ? (it.type === 'food' ? 'Expired' : 'Overdue') : DATE_WORD[it.type];
+  const d = parseISO(it.date);
+  const label = n < 0 ? `${word} ${d.getDate()} ${MON[d.getMonth()]}` : `${word} ${d.getDate()} ${MON[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? ' ' + String(d.getFullYear()).slice(2) : ''}`;
+  return `<span class="chip ${tone(it.date)}">${esc(label)}</span>`;
+}
+
+const ICON = {
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  chev: '<svg viewBox="0 0 24 24" aria-hidden="true" style="width:18px;height:18px;flex-shrink:0"><path d="M9 6l6 6-6 6"/></svg>',
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true" style="width:20px;height:20px"><path d="M15 6l-6 6 6 6"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:#E8A33D;stroke-width:2"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:#8FB573;stroke-width:2.2"><path d="M5 12l5 5 9-10"/></svg>',
+  info: '<svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:#E8A33D;stroke-width:2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg>',
+  scan: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3"/><path d="M7 8v8M10 8v8M13 8v8M16 8v8"/></svg>',
+  tick: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>'
+};
+
+/* ================= derived data ================= */
+
+const byType = (t) => db.items.filter((i) => i.type === t);
+function supply() {
+  const s = db.settings;
+  const kcal = byType('food').reduce((a, i) => a + (num(i.qty) || 0) * (num(i.kcalPerUnit) || 0), 0);
+  const litres = byType('water').reduce((a, i) => a + (num(i.qty) || 0) * (num(i.litresEach) || 0), 0);
+  const foodDays = kcal / (s.household * s.kcalPerPerson);
+  const waterDays = litres / (s.household * s.litresPerDay);
+  return { kcal, litres, foodDays, waterDays, overall: Math.min(foodDays, waterDays), limiter: waterDays < foodDays ? 'water' : 'food' };
+}
+const EVENT_TYPE = { food: 'expiry', water: 'service', kit: 'check' };
+const EVENT_LABEL = { expiry: 'Food expiry', service: 'Water rotation', check: 'Kit check / test' };
+function events() {
+  return db.items.filter((i) => i.date).map((i) => ({ item: i, date: i.date, type: EVENT_TYPE[i.type] }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+function kitNames() {
+  const set = new Set(DEFAULT_KITS);
+  byType('kit').forEach((i) => i.kit && set.add(i.kit));
+  return [...set];
+}
+const bar = (days, colour) => `<div class="bar"><div style="width:${Math.max(2, Math.min(100, Math.round(days / db.settings.targetDays * 100)))}%;background:${colour}"></div></div>`;
+const shortBy = (d) => d >= db.settings.targetDays ? 'Target met' : `${Math.ceil(db.settings.targetDays - d)} days short`;
+const itemSub = (i) => [i.type === 'water' && i.litresEach ? `${i.qty ?? 1} × ${i.litresEach} L` : `${i.qty ?? 1}${i.size ? ' × ' + i.size : ''}`, i.type === 'kit' ? i.kit : i.location].filter(Boolean).join(' · ');
+
+/* ================= UI state ================= */
+
+const ui = {
+  foodTab: 'food',
+  calMonth: null, calSel: null, calFilter: 'all',
+  draft: null, lookup: { status: 'idle' }, filled: new Set(),
+  checks: new Set(), pendingImport: null
+};
+
+/* ================= screens ================= */
+
+function header(title, sub, right = '') {
+  return `<div class="row" style="align-items:flex-start;justify-content:space-between">
+    <div class="stack" style="gap:4px">${sub ? `<div class="small muted">${sub}</div>` : ''}<h1>${title}</h1></div>
+    <div class="row" style="gap:8px">${right}</div></div>`;
+}
+const addBtn = (type) => `<a class="icon-btn" href="#/add${type ? '/' + type : ''}" aria-label="Add item">${ICON.plus}</a>`;
+
+function emptyStart() {
+  return `<div class="card"><h2>No supplies yet</h2>
+    <p class="small muted" style="margin:0">Add your first item, import a CSV in Settings, or load sample data to explore the app.</p>
+    <a class="btn btn-primary" href="#/add">Add first item</a>
+    <button class="btn btn-secondary" data-action="load-sample">Load sample data</button></div>`;
+}
+
+function viewHome() {
+  const s = db.settings, sup = supply(), t = todayISO();
+  const ev = events();
+  const overdue = ev.filter((e) => e.date < t);
+  const nextExp = ev.find((e) => e.date >= t && e.type !== 'check');
+  const nextChk = ev.find((e) => e.date >= t && e.type === 'check');
+  const kitItems = byType('kit');
+  const inDate = kitItems.filter((i) => !i.date || i.date >= t).length;
+  const soon = ev.filter((e) => e.date >= t && daysUntil(e.date) <= 14).slice(0, 6);
+  const nextCard = (e, label, markCls, colour, href) => e ? `<a class="card" href="${href}" style="gap:6px;padding:14px">
+      <span class="eyebrow row" style="gap:6px"><span class="mark ${markCls}"></span>${label}</span>
+      <span class="big" style="font-size:24px;color:${colour}">${esc(relDays(daysUntil(e.date)))}</span>
+      <span style="font-size:14px;font-weight:500">${esc(e.item.name)}</span>
+      <span class="tiny muted">${esc(fmtDate(e.date))}</span></a>`
+    : `<div class="card" style="gap:6px;padding:14px"><span class="eyebrow row" style="gap:6px"><span class="mark ${markCls}"></span>${label}</span><span class="small muted">Nothing scheduled</span></div>`;
+
+  return `${header('Readiness', `${fmtDate(t)} · household of ${s.household}`, `<a class="icon-btn" href="#/settings" aria-label="Settings">${ICON.gear}</a>${addBtn()}`)}
+  ${db.items.length === 0 ? emptyStart() : `
+  <div class="card">
+    <div class="between"><span class="eyebrow">Total days of supply</span><span class="tiny muted">Target ${s.targetDays}</span></div>
+    <div class="row" style="align-items:baseline;gap:10px">
+      <span class="big" style="font-size:64px;color:var(--sand)">${Math.floor(sup.overall)}</span>
+      <span style="font-size:15px;line-height:1.3">days<br><span class="small muted">limited by ${sup.limiter}</span></span>
+    </div>
+    <a href="#/food" class="stack" style="gap:6px;text-decoration:none;color:var(--text)"><div class="between small"><span>Food</span><strong>${Math.floor(sup.foodDays)} days</strong></div>${bar(sup.foodDays, 'var(--sand)')}</a>
+    <a href="#/food/water" class="stack" style="gap:6px;text-decoration:none;color:var(--text)"><div class="between small"><span>Water</span><strong>${Math.floor(sup.waterDays)} days</strong></div>${bar(sup.waterDays, 'var(--blue)')}</a>
+  </div>
+  ${overdue.length ? `<a class="alert warn" href="#/calendar">${ICON.warn}<span class="stack" style="gap:2px;flex:1"><span class="head">${overdue.length} overdue or expired</span><span class="small">${esc(overdue[0].item.name)} · ${esc(fmtDate(overdue[0].date))}${overdue.length > 1 ? ` and ${overdue.length - 1} more` : ''}</span></span>${ICON.chev}</a>` : ''}
+  <div class="grid2">
+    ${nextCard(nextExp, 'Next expiry', nextExp && nextExp.type === 'service' ? 'service' : 'expiry', 'var(--amber)', nextExp ? `#/edit/${nextExp.item.id}` : '#/calendar')}
+    ${nextCard(nextChk, 'Next check', 'check', 'var(--sand)', nextChk ? `#/kit/${encodeURIComponent(nextChk.item.kit || 'Other')}` : '#/kit')}
+  </div>
+  <div class="grid3">
+    <a class="card" href="#/food" style="gap:2px;padding:12px"><span class="stat">${sup.kcal >= 10000 ? Math.round(sup.kcal / 1000) + 'k' : fmtNum(sup.kcal)}</span><span class="tiny muted">kcal stored</span></a>
+    <a class="card" href="#/food/water" style="gap:2px;padding:12px"><span class="stat">${fmtNum(sup.litres)} L</span><span class="tiny muted">water</span></a>
+    <a class="card" href="#/kit" style="gap:2px;padding:12px"><span class="stat">${inDate}/${kitItems.length}</span><span class="tiny muted">kit in date</span></a>
+  </div>
+  <div class="stack">
+    <div class="between"><h2>Next 14 days</h2><a class="link-btn" href="#/calendar">Calendar</a></div>
+    ${soon.length ? soon.map(eventRow).join('') : '<div class="empty">Nothing due in the next two weeks.</div>'}
+  </div>`}`;
+}
+
+function eventRow(e) {
+  const d = parseISO(e.date);
+  return `<a class="list-row" href="#/edit/${e.item.id}">
+    <span class="datebox"><span>${DOW[d.getDay()]}</span><span>${d.getDate()}</span></span>
+    <span class="main"><span class="title">${esc(e.item.name)}</span><span class="sub">${EVENT_LABEL[e.type]}${e.item.location || e.item.kit ? ' · ' + esc(e.item.type === 'kit' ? e.item.kit : e.item.location) : ''}</span></span>
+    <span class="mark ${e.type}"></span></a>`;
+}
+
+function itemRow(i) {
+  return `<a class="list-row" href="#/edit/${i.id}"><span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc(itemSub(i))}</span></span>${dateChip(i)}</a>`;
+}
+
+function viewFood(sub) {
+  if (sub === 'water') ui.foodTab = 'water';
+  const s = db.settings, sup = supply(), water = ui.foodTab === 'water';
+  const seg = `<div class="seg" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+    <button aria-pressed="${!water}" data-action="food-tab" data-tab="food">Food</button>
+    <button aria-pressed="${water}" data-action="food-tab" data-tab="water">Water</button></div>`;
+  if (!water) {
+    const food = byType('food');
+    const dated = food.filter((i) => i.date).sort((a, b) => a.date.localeCompare(b.date));
+    const cats = {};
+    food.forEach((i) => { const c = i.category || 'Other'; (cats[c] ||= { kcal: 0, n: 0 }); cats[c].kcal += (num(i.qty) || 0) * (num(i.kcalPerUnit) || 0); cats[c].n += num(i.qty) || 0; });
+    const perDay = s.household * s.kcalPerPerson;
+    return `${header('Food &amp; water', `Household of ${s.household}`, addBtn('food'))}${seg}
+    <div class="card">
+      <span class="eyebrow">Days of supply</span>
+      <div class="row" style="align-items:baseline;gap:8px"><span class="big" style="font-size:52px;color:var(--sand)">${Math.floor(sup.foodDays)}</span><span>days of food</span></div>
+      <div class="small muted">${fmtNum(sup.kcal)} kcal stored · ${fmtNum(s.kcalPerPerson)} kcal per person per day</div>
+      ${bar(sup.foodDays, 'var(--sand)')}
+      <div class="between small"><span class="muted">Target ${s.targetDays} days</span><strong style="color:${sup.foodDays >= s.targetDays ? 'var(--green)' : 'var(--amber)'}">${shortBy(sup.foodDays)}</strong></div>
+    </div>
+    <div class="stack"><div class="between"><h2>Use first</h2><span class="tiny muted">Oldest stock first</span></div>
+      ${dated.length ? dated.slice(0, 5).map(itemRow).join('') : '<div class="empty">No food with expiry dates yet.</div>'}</div>
+    ${Object.keys(cats).length ? `<div class="stack"><h2>Categories</h2><div class="grid2">${Object.entries(cats).map(([c, v]) => `<div class="card" style="padding:14px;gap:4px"><strong style="font-size:14px">${esc(c)}</strong><span class="small">${fmtNum(v.n)} items</span><span class="tiny muted">${fmtNum(v.kcal)} kcal · ${(v.kcal / perDay).toFixed(1)} days</span></div>`).join('')}</div></div>` : ''}
+    <div class="stack"><h2>All food (${food.length})</h2>${food.length ? [...food].sort((a, b) => a.name.localeCompare(b.name)).map(itemRow).join('') : `<a class="btn btn-secondary" href="#/add/food">Add food</a>`}</div>`;
+  }
+  const w = byType('water');
+  const target = s.targetDays * s.household * s.litresPerDay;
+  return `${header('Food &amp; water', `Household of ${s.household}`, addBtn('water'))}${seg}
+  <div class="card">
+    <span class="eyebrow">Water stored</span>
+    <div class="row" style="align-items:baseline;gap:8px"><span class="big" style="font-size:52px;color:var(--blue)">${fmtNum(sup.litres)} L</span><span>≈ ${Math.floor(sup.waterDays)} days</span></div>
+    <div class="small muted">At ${s.litresPerDay} L per person per day for ${s.household} people</div>
+    ${bar(sup.waterDays, 'var(--blue)')}
+    <div class="between small"><span class="muted">Target ${s.targetDays} days · ${fmtNum(target)} L</span><strong style="color:${sup.waterDays >= s.targetDays ? 'var(--green)' : 'var(--amber)'}">${shortBy(sup.waterDays)}</strong></div>
+  </div>
+  <div class="stack"><h2>Containers (${w.length})</h2>${w.length ? w.map(itemRow).join('') : `<a class="btn btn-secondary" href="#/add/water">Add water</a>`}</div>`;
+}
+
+function viewKit() {
+  const t = todayISO(), kit = byType('kit');
+  const overdue = kit.filter((i) => i.date && i.date < t).length;
+  const due = kit.filter((i) => i.date && i.date >= t && daysUntil(i.date) <= 14).length;
+  const ok = kit.length - overdue - due;
+  const groups = {};
+  kit.forEach((i) => (groups[i.kit || 'Other'] ||= []).push(i));
+  const kits = Object.keys(groups).sort();
+  const intervals = kit.filter((i) => i.intervalMonths).sort((a, b) => (a.date || '9').localeCompare(b.date || '9'));
+  return `${header('Kit', `${kits.length} kit${kits.length === 1 ? '' : 's'} · ${kit.length} item${kit.length === 1 ? '' : 's'}`, addBtn('kit'))}
+  <div class="grid3">
+    <div class="card" style="padding:12px;gap:4px"><span class="stat" style="color:var(--amber)">${overdue}</span><span class="tiny muted">Overdue</span></div>
+    <div class="card" style="padding:12px;gap:4px"><span class="stat" style="color:var(--sand)">${due}</span><span class="tiny muted">Due in 14 days</span></div>
+    <div class="card" style="padding:12px;gap:4px"><span class="stat" style="color:var(--green)">${ok}</span><span class="tiny muted">In date</span></div>
+  </div>
+  <div class="stack"><h2>Kits</h2>
+  ${kits.length ? kits.map((k) => {
+    const items = groups[k];
+    const next = items.filter((i) => i.date).sort((a, b) => a.date.localeCompare(b.date))[0];
+    const late = items.filter((i) => i.date && i.date < t).length;
+    return `<a class="card" href="#/kit/${encodeURIComponent(k)}" style="gap:8px">
+      <div class="between" style="align-items:center"><strong style="font-size:16px">${esc(k)}</strong>${next ? dateChip(next) : '<span class="chip none">No dates</span>'}</div>
+      <div class="small muted">${items.length} item${items.length === 1 ? '' : 's'}${late ? ` · ${late} overdue` : ''}</div>
+      <div class="row small" style="justify-content:space-between;color:var(--sand);font-weight:600"><span>Open checklist</span>${ICON.chev}</div></a>`;
+  }).join('') : `<div class="empty">No kit yet.</div><a class="btn btn-secondary" href="#/add/kit">Add kit item</a>`}</div>
+  ${intervals.length ? `<div class="stack"><h2>Service &amp; test intervals</h2>${intervals.map((i) => `<a class="list-row" href="#/edit/${i.id}"><span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc(i.kit || '')} · every ${i.intervalMonths} month${i.intervalMonths === 1 ? '' : 's'}</span></span>${dateChip(i)}</a>`).join('')}</div>` : ''}`;
+}
+
+function viewKitDetail(name) {
+  const items = byType('kit').filter((i) => (i.kit || 'Other') === name).sort((a, b) => a.name.localeCompare(b.name));
+  const done = items.filter((i) => ui.checks.has(i.id)).length;
+  const last = items.map((i) => i.lastChecked).filter(Boolean).sort().pop();
+  return `<a class="link-btn" href="#/kit" style="align-self:flex-start">${ICON.back} Kit</a>
+  <div class="stack" style="gap:4px"><h1>${esc(name)}</h1><div class="small muted">${items.length} item${items.length === 1 ? '' : 's'}${last ? ` · last checked ${esc(fmtDate(last))}` : ''}</div></div>
+  ${items.length ? `<div class="card">
+    <div class="between"><strong style="font-size:14px">Kit check</strong><span class="big" style="font-size:20px;color:var(--sand)">${done} / ${items.length}</span></div>
+    <div class="bar"><div style="width:${Math.round(done / items.length * 100)}%;background:var(--green)"></div></div>
+    <div class="tiny muted">Tick each item once it is present, in date and working. Completing the check sets each ticked item's next check from its interval.</div>
+  </div>
+  <div class="stack">${items.map((i) => `<button class="list-row check-row" data-action="toggle-check" data-id="${i.id}" aria-pressed="${ui.checks.has(i.id)}">
+      <span class="box">${ui.checks.has(i.id) ? ICON.tick : ''}</span>
+      <span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([i.notes, i.intervalMonths ? `every ${i.intervalMonths} mo` : ''].filter(Boolean).join(' · ') || itemSub(i))}</span></span>
+      ${dateChip(i)}</button>`).join('')}</div>
+  <button class="btn ${done ? 'btn-primary' : 'btn-secondary'} btn-block" data-action="complete-check" data-kit="${esc(name)}" ${done ? '' : 'disabled'}>${done === items.length ? 'Complete kit check' : done ? `Save check (${done} of ${items.length} ticked)` : 'Tick items to check them off'}</button>`
+  : '<div class="empty">No items in this kit.</div>'}
+  <a class="btn btn-secondary" href="#/add/kit/${encodeURIComponent(name)}">Add item to ${esc(name)}</a>`;
+}
+
+function viewCalendar() {
+  const t = todayISO();
+  if (!ui.calMonth) ui.calMonth = t.slice(0, 7);
+  if (!ui.calSel) ui.calSel = t;
+  const [y, m] = ui.calMonth.split('-').map(Number);
+  const all = events().filter((e) => ui.calFilter === 'all' || e.type === ui.calFilter);
+  const byDay = {};
+  all.forEach((e) => (byDay[e.date] ||= []).push(e));
+  const first = new Date(y, m - 1, 1);
+  const lead = (first.getDay() + 6) % 7; // Monday first
+  const days = new Date(y, m, 0).getDate();
+  let cells = '';
+  for (let i = 0; i < lead; i++) cells += '<span></span>';
+  for (let d = 1; d <= days; d++) {
+    const iso = `${y}-${pad(m)}-${pad(d)}`;
+    const ev = byDay[iso] || [];
+    const types = [...new Set(ev.map((e) => e.type))];
+    cells += `<button class="cal-day${iso < t ? ' past' : ''}${iso === t ? ' today' : ''}" data-action="cal-day" data-date="${iso}" aria-pressed="${iso === ui.calSel}" aria-label="${d} ${MONTH[m - 1]}${ev.length ? `, ${ev.length} due` : ''}">
+      <span>${d}</span><span class="marks">${types.map((tp) => `<span class="mark ${tp}"></span>`).join('')}</span></button>`;
+  }
+  const sel = byDay[ui.calSel] || [];
+  const upcoming = all.filter((e) => e.date > t).slice(0, 6);
+  const f = (id, label, mark) => `<button class="pill" data-action="cal-filter" data-filter="${id}" aria-pressed="${ui.calFilter === id}">${mark ? `<span class="mark ${mark}"></span>` : ''}${label}</button>`;
+  return `<div class="row" style="justify-content:space-between"><h1>${MONTH[m - 1]} ${y}</h1>
+    <div class="row" style="gap:4px"><button class="icon-btn" style="color:var(--text)" data-action="cal-move" data-step="-1" aria-label="Previous month">${ICON.back}</button><button class="icon-btn" style="color:var(--text)" data-action="cal-move" data-step="1" aria-label="Next month">${ICON.chev}</button></div></div>
+  <div class="pills">${f('all', 'All')}${f('expiry', 'Expiry', 'expiry')}${f('service', 'Water', 'service')}${f('check', 'Kit check', 'check')}</div>
+  <div class="card" style="padding:10px 8px;gap:0">
+    <div class="cal-grid cal-head"><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span></div>
+    <div class="cal-grid">${cells}</div>
+  </div>
+  <div class="stack"><h2>${esc(fmtDate(ui.calSel))}${ui.calSel === t ? ' · today' : ''}</h2>
+    ${sel.length ? sel.map(eventRow).join('') : '<div class="empty">Nothing due this day.</div>'}</div>
+  <div class="stack"><h2>Coming up</h2>${upcoming.length ? upcoming.map(eventRow).join('') : '<div class="empty">Nothing scheduled.</div>'}</div>`;
+}
+
+/* ---------- add / edit ---------- */
+
+function blankDraft(type = 'food', kit = '') {
+  return { id: null, type, name: '', qty: '1', size: '', kcalPerUnit: '', category: '', litresEach: '', kit, intervalMonths: '', date: '', location: '', barcode: '', notes: '', lastChecked: '' };
+}
+
+function field(key, label, attrs = '', type = 'text') {
+  const v = ui.draft[key] ?? '';
+  const filled = ui.filled.has(key) ? ' filled' : '';
+  return `<div class="field"><label for="f-${key}">${label}</label><input id="f-${key}" class="${filled.trim()}" type="${type}" data-field="${key}" value="${esc(v)}" ${attrs}></div>`;
+}
+const datalist = (id, opts) => `<datalist id="${id}">${opts.map((o) => `<option value="${esc(o)}"></option>`).join('')}</datalist>`;
+
+function viewForm() {
+  const d = ui.draft, L = ui.lookup, editing = !!d.id;
+  const typeSeg = `<div class="seg" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+    ${[['food', 'Food'], ['water', 'Water'], ['kit', 'Equipment']].map(([t, l]) => `<button aria-pressed="${d.type === t}" data-action="set-type" data-type="${t}">${l}</button>`).join('')}</div>`;
+  const locations = [...new Set(db.items.map((i) => i.location).filter(Boolean))];
+
+  const lookupBlock = d.type !== 'food' ? '' : `
+    <button class="scan-btn" data-action="scan" ${scannerAvailable() ? '' : 'disabled'}>${ICON.scan}
+      <span class="stack" style="gap:2px"><strong style="font-size:15px">${L.status === 'idle' ? 'Scan barcode' : 'Scan again'}</strong>
+      <span class="tiny muted">${scannerAvailable() ? 'Looks up Open Food Facts · fills name, size and calories' : 'Camera scanning is not available here · type the number below'}</span></span></button>
+    <div class="row" style="align-items:flex-end;gap:8px">
+      <div class="field" style="flex:1"><label for="f-barcode">Barcode number</label><input id="f-barcode" type="text" inputmode="numeric" autocomplete="off" data-field="barcode" value="${esc(d.barcode)}" placeholder="e.g. 13 digits under the bars"></div>
+      <button class="btn btn-secondary" data-action="lookup" ${L.status === 'loading' ? 'disabled' : ''}>${L.status === 'loading' ? 'Looking…' : 'Look up'}</button>
+    </div>
+    ${L.status === 'found' ? `<div class="alert good">${ICON.ok}<div class="stack" style="gap:3px"><span class="head">Found on Open Food Facts${L.source === 'cache' ? ' (saved copy)' : ''}</span><span class="tiny">${esc(L.summary)}</span><span class="tiny muted">Check the details, then add the expiry date from the pack. Data from <a href="https://world.openfoodfacts.org/" target="_blank" rel="noopener">Open Food Facts</a>, ODbL.</span></div></div>` : ''}
+    ${L.status === 'missing' ? `<div class="alert warn">${ICON.info}<div class="stack" style="gap:3px"><span class="head">${esc(L.head)}</span><span class="tiny">${esc(L.msg)}</span></div></div>` : ''}`;
+
+  const food = d.type === 'food', water = d.type === 'water', kit = d.type === 'kit';
+  return `<div class="row" style="justify-content:space-between">
+    <a class="link-btn" href="${esc(ui.returnTo || '#/home')}">Cancel</a><h2>${editing ? 'Edit item' : 'Add item'}</h2><span style="width:56px"></span></div>
+  ${editing ? '' : typeSeg}
+  ${lookupBlock}
+  ${field('name', 'Name', `required placeholder="${food ? 'e.g. Chopped tomatoes' : water ? 'e.g. Jerrycan' : 'e.g. Head torch'}"`)}
+  <div class="grid2">
+    ${field('qty', 'Quantity', 'inputmode="decimal" min="0" step="any"', 'number')}
+    ${water ? field('litresEach', 'Litres each', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : field('size', food ? 'Pack size' : 'Details', `placeholder="${food ? '400 g tin' : 'AAA batteries'}"`)}
+  </div>
+  ${food ? `<div class="grid2">${field('kcalPerUnit', 'kcal per item', 'inputmode="decimal" min="0" step="any" placeholder="350"', 'number')}${field('category', 'Category', 'list="dl-cat" placeholder="Tinned"')}</div>${datalist('dl-cat', FOOD_CATEGORIES)}` : ''}
+  ${kit ? `<div class="grid2">${field('kit', 'Kit', 'list="dl-kit" placeholder="Grab bag"')}
+    <div class="field"><label for="f-interval">Check / service</label><select id="f-interval" data-field="intervalMonths">
+      ${[['', 'No interval'], ['1', 'Monthly'], ['3', 'Every 3 months'], ['6', 'Every 6 months'], ['12', 'Yearly']].map(([v, l]) => `<option value="${v}" ${String(d.intervalMonths ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}
+    </select></div></div>${datalist('dl-kit', kitNames())}` : ''}
+  <div class="grid2">
+    ${field('date', food ? 'Expiry date' : water ? 'Rotate by' : 'Next check', '', 'date')}
+    ${field('location', 'Location', 'list="dl-loc" placeholder="Garage"')}
+  </div>${datalist('dl-loc', locations.length ? locations : ['Kitchen cupboard', 'Garage', 'Loft', 'Hallway cupboard', 'Vehicle'])}
+  <div class="field"><label for="f-notes">Notes</label><textarea id="f-notes" data-field="notes" placeholder="Optional">${esc(d.notes)}</textarea></div>
+  <button class="btn btn-primary btn-block" data-action="save">${editing ? 'Save changes' : 'Save item'}</button>
+  ${editing ? '<button class="btn btn-danger btn-block" data-action="delete">Delete item</button>' : ''}`;
+}
+
+/* ---------- settings ---------- */
+
+function viewSettings() {
+  const s = db.settings, P = ui.pendingImport;
+  const num = (key, label, min, max, unit) => `<div class="field"><label for="s-${key}">${label}</label><input id="s-${key}" type="number" inputmode="numeric" min="${min}" max="${max}" data-setting="${key}" value="${s[key]}"><span class="tiny muted">${unit}</span></div>`;
+  return `<div class="row" style="justify-content:space-between"><a class="link-btn" href="#/home">${ICON.back} Home</a><span></span></div>
+  <h1>Settings</h1>
+  <div class="card"><h2>Household</h2>
+    <div class="grid2">${num('household', 'People', 1, 50, 'in the household')}${num('targetDays', 'Target', 1, 730, 'days of supply')}</div>
+    <div class="grid2">${num('kcalPerPerson', 'Calories', 500, 6000, 'kcal per person per day')}${num('litresPerDay', 'Water', 1, 20, 'litres per person per day')}</div>
+  </div>
+
+  <div class="card"><h2>Backup &amp; spreadsheet</h2>
+    <p class="small muted" style="margin:0">Everything is stored only on this phone. Export a CSV to back it up or edit it in Excel, Numbers or Google Sheets, then import it back.${db.lastExport ? ` Last export: ${esc(fmtDate(db.lastExport, true))}.` : ' No export yet.'}</p>
+    <button class="btn btn-primary btn-block" data-action="export" ${db.items.length ? '' : 'disabled'}>Export CSV (${db.items.length} items)</button>
+    <label class="btn btn-secondary btn-block" for="import-file">Import CSV…</label>
+    <input id="import-file" type="file" accept=".csv,text/csv" class="sr-only">
+    ${P ? `<div class="alert ${P.items.length ? 'good' : 'warn'}" style="flex-direction:column;gap:10px">
+      <div class="stack" style="gap:4px"><span class="head">${P.items.length ? `${P.items.length} items ready to import` : 'Nothing could be imported'}</span>
+      <span class="tiny">From ${esc(P.fileName)}${P.errors.length ? ` · ${P.errors.length} row${P.errors.length > 1 ? 's' : ''} skipped` : ''}</span>
+      ${P.errors.slice(0, 5).map((e) => `<span class="tiny muted">${esc(e)}</span>`).join('')}${P.errors.length > 5 ? `<span class="tiny muted">…and ${P.errors.length - 5} more</span>` : ''}</div>
+      ${P.items.length ? `<button class="btn btn-primary btn-block" data-action="import-merge">${db.items.length ? 'Merge · update matching items, add the rest' : 'Import'}</button>
+      ${db.items.length ? `<button class="btn btn-danger btn-block" data-action="import-replace">Replace all ${db.items.length} current items</button>` : ''}` : ''}
+      <button class="btn btn-secondary btn-block" data-action="import-cancel">Cancel</button></div>` : ''}
+    <p class="tiny muted" style="margin:0">Columns: type (food, water or kit), name, quantity, size, kcal_per_unit, category, litres_each, kit, check_interval_months, date (YYYY-MM-DD or DD/MM/YYYY), location, barcode, last_checked, notes. Leave id blank for new rows.</p>
+  </div>
+
+  <div class="card"><h2>Data</h2>
+    <button class="btn btn-secondary btn-block" data-action="load-sample">Add sample data</button>
+    <button class="btn btn-danger btn-block" data-action="erase" ${db.items.length ? '' : 'disabled'}>Erase all items</button>
+    <p class="tiny muted" style="margin:0" id="storage-note"></p>
+  </div>
+
+  <div class="card credits"><h2>About &amp; credits</h2>
+    <p><strong>Prepping Supply Tracker</strong> · version ${VERSION}. Works offline; your data never leaves this device unless you export it.</p>
+    <hr>
+    <p><strong>Product data from Open Food Facts</strong> — a free, open, collaborative database of food products from around the world, made available under the <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">Open Database Licence (ODbL)</a>. Individual contents are under the <a href="https://opendatacommons.org/licenses/dbcl/1-0/" target="_blank" rel="noopener">Database Contents Licence</a>; product images under <a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC BY-SA</a>. <a href="https://world.openfoodfacts.org/" target="_blank" rel="noopener">openfoodfacts.org</a> · missing a product? Add it with the Open Food Facts app.</p>
+    <hr>
+    <p><strong>Barcode scanning by ZXing for JS</strong> — <a href="https://github.com/zxing-js/browser" target="_blank" rel="noopener">@zxing/browser</a> (<a href="vendor/LICENSE-zxing-browser.txt" target="_blank">MIT licence</a>), built on <a href="https://github.com/zxing-js/library" target="_blank" rel="noopener">@zxing/library</a> (<a href="vendor/LICENSE-zxing-library.txt" target="_blank">Apache License 2.0</a>), a port of the ZXing ("Zebra Crossing") project.</p>
+  </div>`;
+}
+
+/* ================= router ================= */
+
+const view = document.getElementById('view');
+function route() {
+  stopScanning(); document.getElementById('scanner').hidden = true;
+  const parts = (location.hash || '#/home').slice(2).split('/').map(decodeURIComponent);
+  const [r, a, b] = parts;
+  let html, tab = r, hideTabs = false;
+  switch (r) {
+    case 'food': html = viewFood(a); break;
+    case 'kit': html = a ? viewKitDetail(a) : viewKit(); if (!a) ui.checks.clear(); break;
+    case 'calendar': html = viewCalendar(); break;
+    case 'add':
+      if (!ui.draft || ui.draft.id || ui.draftRoute !== location.hash) {
+        ui.draft = blankDraft(a || 'food', b || ''); ui.lookup = { status: 'idle' }; ui.filled = new Set(); ui.draftRoute = location.hash;
+      }
+      html = viewForm(); hideTabs = true; tab = null; break;
+    case 'edit': {
+      const it = db.items.find((i) => i.id === a);
+      if (!it) { location.replace('#/home'); return; }
+      if (!ui.draft || ui.draft.id !== it.id) {
+        ui.draft = Object.fromEntries(Object.entries(it).map(([k, v]) => [k, v ?? '']));
+        ui.lookup = { status: 'idle' }; ui.filled = new Set();
+      }
+      html = viewForm(); hideTabs = true; tab = null; break;
+    }
+    case 'settings': html = viewSettings(); hideTabs = true; tab = null; break;
+    default: html = viewHome(); tab = 'home';
+  }
+  if (r !== 'add' && r !== 'edit') { ui.draft = null; ui.draftRoute = null; ui.returnTo = location.hash || '#/home'; }
+  view.innerHTML = html;
+  document.body.classList.toggle('no-tabs', hideTabs);
+  document.querySelectorAll('#tabs a').forEach((el) => {
+    if (el.dataset.tab === tab) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
+  });
+  if (r === 'settings') storageNote();
+}
+let lastRoute = '';
+window.addEventListener('hashchange', () => { const changed = location.hash.split('/')[1] !== lastRoute; lastRoute = location.hash.split('/')[1]; route(); if (changed) window.scrollTo(0, 0); });
+const rerender = () => { const y = window.scrollY; route(); window.scrollTo(0, y); };
+
+/* ================= actions ================= */
+
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+async function storageNote() {
+  const el = document.getElementById('storage-note'); if (!el) return;
+  let persisted = false;
+  try { persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false; } catch { /* ignore */ }
+  el.textContent = persisted
+    ? 'This browser has agreed to keep the app\'s data. Still export a backup now and then.'
+    : 'Tip: add the app to your Home Screen so the phone keeps its data, and export a backup now and then.';
+}
+
+function applyLookup(result) {
+  const d = ui.draft;
+  if (result.found) {
+    const it = result.item;
+    ui.filled = new Set();
+    const set = (k, v) => { if (v !== null && v !== undefined && v !== '') { d[k] = String(v); ui.filled.add(k); } };
+    set('name', it.brand && it.name && !it.name.toLowerCase().includes(it.brand.toLowerCase()) ? `${it.brand} ${it.name}` : it.name);
+    set('size', it.packSize);
+    set('kcalPerUnit', it.kcalPerUnit);
+    set('category', it.category);
+    const kcalTxt = it.kcalPerUnit != null ? `${it.kcalPer100} kcal per 100 g × ${it.packSize} = ${it.kcalPerUnit} kcal each` : it.kcalPer100 != null ? `${it.kcalPer100} kcal per 100 g · pack size unknown, enter kcal per item` : 'No calorie data · enter kcal per item';
+    ui.lookup = { status: 'found', source: result.source, summary: `${it.name || 'Unnamed product'} · ${kcalTxt}` };
+  } else {
+    const msgs = {
+      'not-found': ['Not on Open Food Facts yet', 'Enter the details manually. They are saved with the barcode for next time.'],
+      offline: ['No signal', 'Enter the details manually. The lookup works again when you are back online.'],
+      timeout: ['Lookup timed out', 'Enter the details manually, or try Look up again.'],
+      invalid: ['That barcode did not read correctly', 'Check the number or scan again.'],
+      error: ['Lookup failed', 'Open Food Facts did not answer. Enter the details manually or try again.']
+    }[result.reason];
+    ui.lookup = { status: 'missing', head: msgs[0], msg: msgs[1] };
+  }
+}
+
+/** Saved items with the same barcode count as a local product database. */
+function localBarcodeMatch(code) {
+  const it = db.items.find((i) => i.barcode === code && i.type === 'food');
+  if (!it) return null;
+  return { found: true, source: 'cache', item: { name: it.name, brand: '', packSize: it.size, kcalPer100: null, kcalPerUnit: num(it.kcalPerUnit), category: it.category } };
+}
+
+async function doLookup(code) {
+  code = String(code || '').replace(/\s/g, '');
+  ui.draft.barcode = code;
+  if (!isValidBarcode(code)) { applyLookup({ found: false, reason: 'invalid' }); rerender(); return; }
+  ui.lookup = { status: 'loading' }; rerender();
+  let result = await lookupBarcode(code);
+  if (!result.found) result = localBarcodeMatch(code) || result;
+  applyLookup(result); rerender();
+}
+
+async function startScan() {
+  const overlay = document.getElementById('scanner');
+  overlay.hidden = false;
+  try {
+    const code = await scanOnce(document.getElementById('scanner-video'));
+    overlay.hidden = true;
+    await doLookup(code);
+  } catch (err) {
+    overlay.hidden = true;
+    if (err && err.message === 'cancelled') return;
+    ui.lookup = { status: 'missing', head: 'Camera not available', msg: cameraErrorMessage(err) };
+    rerender();
+  }
+}
+
+function saveDraft() {
+  const d = ui.draft;
+  if (!String(d.name).trim()) { toast('Give the item a name'); document.getElementById('f-name')?.focus(); return; }
+  const item = {
+    id: d.id || newId(), type: d.type, name: String(d.name).trim(),
+    qty: num(d.qty) ?? 1, size: String(d.size || '').trim(),
+    kcalPerUnit: d.type === 'food' ? num(d.kcalPerUnit) : null,
+    category: d.type === 'food' ? String(d.category || '').trim() : '',
+    litresEach: d.type === 'water' ? num(d.litresEach) : null,
+    kit: d.type === 'kit' ? (String(d.kit || '').trim() || 'Other') : '',
+    intervalMonths: d.type === 'kit' ? num(d.intervalMonths) : null,
+    date: d.date || '', location: String(d.location || '').trim(),
+    barcode: String(d.barcode || '').trim(), lastChecked: d.lastChecked || '',
+    notes: String(d.notes || '').trim()
+  };
+  const idx = db.items.findIndex((i) => i.id === item.id);
+  if (idx >= 0) db.items[idx] = item; else db.items.push(item);
+  save();
+  const back = ui.returnTo && !ui.returnTo.startsWith('#/add') && !ui.returnTo.startsWith('#/edit') ? ui.returnTo : '#/home';
+  ui.draft = null;
+  toast(idx >= 0 ? 'Changes saved' : 'Item added');
+  location.hash = back;
+}
+
+async function exportCsv() {
+  const csv = itemsToCsv(db.items);
+  const name = `prep-supplies-${todayISO()}.csv`;
+  const file = new File([csv], name, { type: 'text/csv' });
+  db.lastExport = todayISO(); save();
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Prep supplies backup' });
+      toast('Export ready'); rerender(); return;
+    }
+  } catch (err) { if (err && err.name === 'AbortError') { rerender(); return; } }
+  const url = URL.createObjectURL(file);
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  toast('CSV downloaded'); rerender();
+}
+
+function sampleItems() {
+  const t = todayISO(), d = (n) => addDays(t, n), mo = (n) => addMonths(t, n);
+  const I = (o) => ({ id: newId(), qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', ...o });
+  return [
+    I({ type: 'food', name: 'UHT milk', qty: 6, size: '1 L', kcalPerUnit: 460, category: 'Drinks', date: d(2), location: 'Kitchen cupboard' }),
+    I({ type: 'food', name: 'Chopped tomatoes', qty: 8, size: '400 g tin', kcalPerUnit: 84, category: 'Tinned', date: d(11), location: 'Garage' }),
+    I({ type: 'food', name: 'Baked beans', qty: 12, size: '415 g tin', kcalPerUnit: 330, category: 'Tinned', date: mo(14), location: 'Garage' }),
+    I({ type: 'food', name: 'Rice', qty: 10, size: '1 kg bag', kcalPerUnit: 3600, category: 'Dry goods', date: mo(18), location: 'Garage' }),
+    I({ type: 'food', name: 'Pasta', qty: 8, size: '500 g bag', kcalPerUnit: 1780, category: 'Dry goods', date: mo(16), location: 'Kitchen cupboard' }),
+    I({ type: 'food', name: 'Freeze-dried meals', qty: 24, size: 'pouch', kcalPerUnit: 600, category: 'Freeze-dried', date: mo(60), location: 'Loft' }),
+    I({ type: 'food', name: 'Oat bars', qty: 12, size: 'bar', kcalPerUnit: 200, category: 'Snacks', date: d(38), location: 'Grab bag' }),
+    I({ type: 'water', name: 'Jerrycans', qty: 4, litresEach: 20, date: d(21), location: 'Garage' }),
+    I({ type: 'water', name: 'Bottled water', qty: 24, litresEach: 1.5, date: mo(8), location: 'Loft' }),
+    I({ type: 'kit', name: 'Head torches', qty: 4, kit: 'Grab bag', intervalMonths: 3, date: d(-5), notes: 'Battery test' }),
+    I({ type: 'kit', name: 'Power bank', kit: 'Grab bag', intervalMonths: 1, date: d(5), notes: 'Charge to full' }),
+    I({ type: 'kit', name: 'First aid pouch', kit: 'Grab bag', intervalMonths: 6, date: mo(2) }),
+    I({ type: 'kit', name: 'Foil blankets', qty: 4, kit: 'Grab bag', date: '' }),
+    I({ type: 'kit', name: 'Generator run test', kit: 'Home power & light', intervalMonths: 1, date: d(8), notes: '30 minute run' }),
+    I({ type: 'kit', name: 'Handheld radios', qty: 2, kit: 'Comms', intervalMonths: 1, date: d(14), notes: 'Charge and test' }),
+    I({ type: 'kit', name: 'Jump starter', kit: 'Vehicle kit', intervalMonths: 3, date: mo(1) })
+  ];
+}
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || el.disabled) return;
+  const A = el.dataset.action;
+  switch (A) {
+    case 'food-tab': ui.foodTab = el.dataset.tab; if (location.hash !== '#/food') location.hash = '#/food'; else rerender(); break;
+    case 'set-type': ui.draft = { ...blankDraft(el.dataset.type), name: ui.draft.name, qty: ui.draft.qty, date: ui.draft.date, location: ui.draft.location, notes: ui.draft.notes }; ui.lookup = { status: 'idle' }; ui.filled = new Set(); rerender(); break;
+    case 'scan': startScan(); break;
+    case 'scan-cancel': stopScanning(true); document.getElementById('scanner').hidden = true; break;
+    case 'lookup': doLookup(ui.draft.barcode); break;
+    case 'save': saveDraft(); break;
+    case 'delete':
+      if (confirm(`Delete "${ui.draft.name}"?`)) { db.items = db.items.filter((i) => i.id !== ui.draft.id); save(); ui.draft = null; toast('Item deleted'); location.hash = ui.returnTo || '#/home'; }
+      break;
+    case 'toggle-check': { const id = el.dataset.id; ui.checks.has(id) ? ui.checks.delete(id) : ui.checks.add(id); rerender(); break; }
+    case 'complete-check': {
+      const t = todayISO(); let n = 0;
+      db.items.forEach((i) => { if (ui.checks.has(i.id)) { i.lastChecked = t; if (i.intervalMonths) i.date = addMonths(t, i.intervalMonths); n++; } });
+      save(); ui.checks.clear(); toast(`${n} item${n === 1 ? '' : 's'} checked`); rerender(); break;
+    }
+    case 'cal-day': ui.calSel = el.dataset.date; rerender(); break;
+    case 'cal-filter': ui.calFilter = el.dataset.filter; rerender(); break;
+    case 'cal-move': { const [y, m] = ui.calMonth.split('-').map(Number); const d = new Date(y, m - 1 + Number(el.dataset.step), 1); ui.calMonth = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; ui.calSel = `${ui.calMonth}-01`; rerender(); break; }
+    case 'export': exportCsv(); break;
+    case 'import-merge': {
+      const P = ui.pendingImport; let added = 0, updated = 0;
+      P.items.forEach((it) => { const i = db.items.findIndex((x) => x.id === it.id); if (i >= 0) { db.items[i] = it; updated++; } else { db.items.push(it); added++; } });
+      save(); ui.pendingImport = null; toast(`${added} added, ${updated} updated`); rerender(); break;
+    }
+    case 'import-replace':
+      if (confirm(`Replace all ${db.items.length} items with the ${ui.pendingImport.items.length} in the file? Export a backup first if unsure.`)) {
+        db.items = ui.pendingImport.items; save(); ui.pendingImport = null; toast('Items replaced'); rerender();
+      }
+      break;
+    case 'import-cancel': ui.pendingImport = null; rerender(); break;
+    case 'load-sample': db.items.push(...sampleItems()); save(); toast('Sample data added'); rerender(); break;
+    case 'erase':
+      if (confirm(`Erase all ${db.items.length} items from this device? This cannot be undone unless you have exported a CSV.`)) { db.items = []; save(); toast('All items erased'); rerender(); }
+      break;
+  }
+});
+
+document.addEventListener('input', (e) => {
+  const f = e.target.dataset && e.target.dataset.field;
+  if (f && ui.draft) { ui.draft[f] = e.target.value; ui.filled.delete(f); e.target.classList.remove('filled'); }
+});
+document.addEventListener('change', async (e) => {
+  const t = e.target;
+  if (t.dataset && t.dataset.field && ui.draft) ui.draft[t.dataset.field] = t.value;
+  if (t.dataset && t.dataset.setting) {
+    const v = Number(t.value);
+    if (Number.isFinite(v) && v >= Number(t.min) && v <= Number(t.max)) { db.settings[t.dataset.setting] = v; save(); toast('Saved'); }
+    else { t.value = db.settings[t.dataset.setting]; toast(`Enter a number from ${t.min} to ${t.max}`); }
+  }
+  if (t.id === 'import-file' && t.files && t.files[0]) {
+    const file = t.files[0];
+    const text = await file.text();
+    const { items, errors } = csvToItems(text, newId);
+    ui.pendingImport = { items, errors, fileName: file.name };
+    t.value = '';
+    rerender();
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'f-barcode') { e.preventDefault(); doLookup(e.target.value); }
+});
+
+/* ================= start ================= */
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+lastRoute = (location.hash || '#/home').split('/')[1];
+route();
