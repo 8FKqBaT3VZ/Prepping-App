@@ -7,10 +7,10 @@
 export const COLUMNS = [
   'id', 'type', 'name', 'quantity', 'size', 'kcal_per_unit', 'category',
   'litres_each', 'kit', 'check_interval_months', 'date', 'location',
-  'barcode', 'last_checked', 'notes'
+  'barcode', 'last_checked', 'notes', 'value_each'
 ];
 
-const TYPES = ['food', 'water', 'kit'];
+const TYPES = ['food', 'water', 'kit', 'cash'];
 
 /* ---------- writing ---------- */
 
@@ -26,7 +26,7 @@ export function itemsToCsv(items) {
     rows.push([
       it.id, it.type, it.name, it.qty, it.size, it.kcalPerUnit, it.category,
       it.litresEach, it.kit, it.intervalMonths, it.date, it.location,
-      it.barcode, it.lastChecked, it.notes
+      it.barcode, it.lastChecked, it.notes, it.valueEach
     ].map(cell).join(','));
   }
   // BOM so Excel reads UTF-8 (e.g. "£", accents) correctly.
@@ -100,10 +100,10 @@ export function csvToItems(text, newId) {
     const get = (name) => (col(name) >= 0 ? (r[col(name)] ?? '').trim() : '');
     const type = get('type').toLowerCase();
     const problems = [];
-    if (!TYPES.includes(type)) problems.push('type must be food, water or kit');
+    if (!TYPES.includes(type)) problems.push('type must be food, water, kit or cash');
     if (!get('name')) problems.push('name is empty');
 
-    const NUMS = { qty: 'quantity', kcalPerUnit: 'kcal_per_unit', litresEach: 'litres_each', intervalMonths: 'check_interval_months' };
+    const NUMS = { qty: 'quantity', kcalPerUnit: 'kcal_per_unit', litresEach: 'litres_each', intervalMonths: 'check_interval_months', valueEach: 'value_each' };
     const fields = {};
     for (const [k, colName] of Object.entries(NUMS)) {
       fields[k] = num(get(colName));
@@ -125,6 +125,7 @@ export function csvToItems(text, newId) {
       kcalPerUnit: fields.kcalPerUnit,
       category: get('category'),
       litresEach: fields.litresEach,
+      valueEach: fields.valueEach,
       kit: get('kit'),
       intervalMonths: fields.intervalMonths,
       date,

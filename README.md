@@ -1,6 +1,6 @@
 # Prepping Supply Tracker — offline web app
 
-Tracks food, water and kit on your phone: days of supply, expiry and rotation
+Tracks food, water, kit and emergency cash on your phone: days of supply, expiry and rotation
 dates, kit checks, and a calendar. Works with no signal once installed.
 All data stays on the phone; nothing is sent anywhere except barcode lookups
 to Open Food Facts.
@@ -36,9 +36,10 @@ reads it back: *Merge* updates matching items and adds new ones, *Replace*
 swaps everything. Export regularly — clearing Safari website data, or iOS
 removing data for a web app you have not opened in weeks, deletes it.
 
-CSV columns: `id, type (food|water|kit), name, quantity, size, kcal_per_unit,
+CSV columns: `id, type (food|water|kit|cash), name, quantity, size, kcal_per_unit,
 category, litres_each, kit, check_interval_months, date, location, barcode,
-last_checked, notes`. Dates as YYYY-MM-DD or DD/MM/YYYY. Leave `id` blank for
+last_checked, notes, value_each`. For cash, `value_each` is in £ (e.g. quantity
+10, value_each 20 for ten £20 notes); older files without it still import. Dates as YYYY-MM-DD or DD/MM/YYYY. Leave `id` blank for
 new rows.
 
 ## Updating the app

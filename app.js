@@ -5,11 +5,11 @@ import { lookupBarcode, isValidBarcode } from './openfoodfacts.js';
 import { scanOnce, stopScanning, scannerAvailable, cameraErrorMessage } from './scanner.js';
 import { itemsToCsv, csvToItems } from './csv.js';
 
-const VERSION = '1.0.2';
+const VERSION = '1.1.0';
 const STORE_KEY = 'pst-data-v1';
 const DEFAULT_KITS = ['Grab bag', 'Vehicle kit', 'Home power & light', 'Comms', 'First aid'];
 const FOOD_CATEGORIES = ['Tinned', 'Dry goods', 'Freeze-dried', 'Snacks', 'Drinks', 'Other'];
-const DEFAULT_SETTINGS = { household: 4, targetDays: 30, kcalPerPerson: 2000, litresPerDay: 3 };
+const DEFAULT_SETTINGS = { household: 4, targetDays: 30, kcalPerPerson: 2000, litresPerDay: 3, cashTarget: 0 };
 
 /* ================= storage ================= */
 
@@ -65,9 +65,10 @@ function tone(iso) {
   return n < 0 ? 'urgent' : n <= 14 ? 'soon' : 'ok';
 }
 const fmtNum = (n) => Math.round(n).toLocaleString('en-GB');
+const fmtGBP = (n) => '£' + (Number(n) || 0).toLocaleString('en-GB', { minimumFractionDigits: Number(n) % 1 ? 2 : 0, maximumFractionDigits: 2 });
 const num = (v) => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
 
-const DATE_WORD = { food: 'Exp', water: 'Rotate', kit: 'Check' };
+const DATE_WORD = { food: 'Exp', water: 'Rotate', kit: 'Check', cash: 'Count' };
 function dateChip(it) {
   if (!it.date) return '<span class="chip none">No date</span>';
   const n = daysUntil(it.date);
@@ -87,6 +88,7 @@ const ICON = {
   info: '<svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:#E8A33D;stroke-width:2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg>',
   scan: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3"/><path d="M7 8v8M10 8v8M13 8v8M16 8v8"/></svg>',
   tick: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
+  cash: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 10v4M18 10v4"/></svg>',
   edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>'
 };
 
@@ -101,7 +103,9 @@ function supply() {
   const waterDays = litres / (s.household * s.litresPerDay);
   return { kcal, litres, foodDays, waterDays, overall: Math.min(foodDays, waterDays), limiter: waterDays < foodDays ? 'water' : 'food' };
 }
-const EVENT_TYPE = { food: 'expiry', water: 'service', kit: 'check' };
+const cashValue = (i) => (num(i.qty) ?? 1) * (num(i.valueEach) || 0);
+const cashTotal = (items = byType('cash')) => items.reduce((a, i) => a + cashValue(i), 0);
+const EVENT_TYPE = { food: 'expiry', water: 'service', kit: 'check', cash: 'check' };
 const EVENT_LABEL = { expiry: 'Food expiry', service: 'Water rotation', check: 'Kit check / test' };
 function events() {
   return db.items.filter((i) => i.date).map((i) => ({ item: i, date: i.date, type: EVENT_TYPE[i.type] }))
@@ -116,7 +120,7 @@ function kitNames() {
 }
 const bar = (days, colour) => `<div class="bar"><div style="width:${Math.max(2, Math.min(100, Math.round(days / db.settings.targetDays * 100)))}%;background:${colour}"></div></div>`;
 const shortBy = (d) => d >= db.settings.targetDays ? 'Target met' : `${Math.ceil(db.settings.targetDays - d)} days short`;
-const itemSub = (i) => [i.type === 'water' && i.litresEach ? `${i.qty ?? 1} × ${i.litresEach} L` : `${i.qty ?? 1}${i.size ? ' × ' + i.size : ''}`, i.kit || i.location].filter(Boolean).join(' · ');
+const itemSub = (i) => [i.type === 'cash' ? `${fmtGBP(cashValue(i))}${(num(i.qty) ?? 1) !== 1 ? ` (${i.qty} × ${fmtGBP(i.valueEach)})` : ''}` : i.type === 'water' && i.litresEach ? `${i.qty ?? 1} × ${i.litresEach} L` : `${i.qty ?? 1}${i.size ? ' × ' + i.size : ''}`, i.kit || i.location].filter(Boolean).join(' · ');
 
 /* ================= UI state ================= */
 
@@ -175,10 +179,11 @@ function viewHome() {
     ${nextCard(nextExp, 'Next expiry', nextExp && nextExp.type === 'service' ? 'service' : 'expiry', 'var(--amber)', nextExp ? `#/edit/${nextExp.item.id}` : '#/calendar')}
     ${nextCard(nextChk, 'Next check', 'check', 'var(--sand)', nextChk ? `#/kit/${encodeURIComponent(nextChk.item.kit || 'Other')}` : '#/kit')}
   </div>
-  <div class="grid3">
+  <div class="grid2">
     <a class="card" href="#/food" style="gap:2px;padding:12px"><span class="stat">${sup.kcal >= 10000 ? Math.round(sup.kcal / 1000) + 'k' : fmtNum(sup.kcal)}</span><span class="tiny muted">kcal stored</span></a>
     <a class="card" href="#/food/water" style="gap:2px;padding:12px"><span class="stat">${fmtNum(sup.litres)} L</span><span class="tiny muted">water</span></a>
     <a class="card" href="#/kit" style="gap:2px;padding:12px"><span class="stat">${inDate}/${kitItems.length}</span><span class="tiny muted">kit in date</span></a>
+    <a class="card" href="#/cash" style="gap:2px;padding:12px"><span class="stat">${fmtGBP(Math.round(cashTotal()))}</span><span class="tiny muted">cash${s.cashTarget ? ` · target ${fmtGBP(s.cashTarget)}` : ' stored'}</span></a>
   </div>
   <div class="stack">
     <div class="between"><h2>Next 14 days</h2><a class="link-btn" href="#/calendar">Calendar</a></div>
@@ -190,7 +195,7 @@ function eventRow(e) {
   const d = parseISO(e.date);
   return `<a class="list-row" href="#/edit/${e.item.id}">
     <span class="datebox"><span>${DOW[d.getDay()]}</span><span>${d.getDate()}</span></span>
-    <span class="main"><span class="title">${esc(e.item.name)}</span><span class="sub">${EVENT_LABEL[e.type]}${e.item.location || e.item.kit ? ' · ' + esc(e.item.type === 'kit' ? e.item.kit : e.item.location) : ''}</span></span>
+    <span class="main"><span class="title">${esc(e.item.name)}</span><span class="sub">${e.item.type === 'cash' ? 'Cash count' : EVENT_LABEL[e.type]}${e.item.location || e.item.kit ? ' · ' + esc(e.item.type === 'kit' ? e.item.kit : e.item.location) : ''}</span></span>
     <span class="mark ${e.type}"></span></a>`;
 }
 
@@ -251,6 +256,7 @@ function viewKit() {
     <div class="card" style="padding:12px;gap:4px"><span class="stat" style="color:var(--sand)">${due}</span><span class="tiny muted">Due in 14 days</span></div>
     <div class="card" style="padding:12px;gap:4px"><span class="stat" style="color:var(--green)">${ok}</span><span class="tiny muted">In date</span></div>
   </div>
+  <a class="list-row" href="#/cash"><span class="main"><span class="title">Cash</span><span class="sub">${fmtGBP(cashTotal())} in ${byType('cash').length} place${byType('cash').length === 1 ? '' : 's'}</span></span>${ICON.chev}</a>
   <div class="stack"><h2>Kits</h2>
   ${kits.length ? kits.map((k) => {
     const items = groups[k];
@@ -265,11 +271,13 @@ function viewKit() {
 }
 
 function viewKitDetail(name) {
-  const items = packedItems().filter((i) => kitOf(i) === name).sort((a, b) => (a.type === 'kit') - (b.type === 'kit') || a.name.localeCompare(b.name));
+  const items = packedItems().filter((i) => kitOf(i) === name);
+  const cashIn = cashTotal(items.filter((i) => i.type === 'cash'));
+  items.sort((a, b) => (a.type === 'kit') - (b.type === 'kit') || a.name.localeCompare(b.name));
   const done = items.filter((i) => ui.checks.has(i.id)).length;
   const last = items.map((i) => i.lastChecked).filter(Boolean).sort().pop();
   return `<a class="link-btn" href="#/kit" style="align-self:flex-start">${ICON.back} Kit</a>
-  <div class="stack" style="gap:4px"><h1>${esc(name)}</h1><div class="small muted">${items.length} item${items.length === 1 ? '' : 's'}${last ? ` · last checked ${esc(fmtDate(last))}` : ''}</div></div>
+  <div class="stack" style="gap:4px"><h1>${esc(name)}</h1><div class="small muted">${items.length} item${items.length === 1 ? '' : 's'}${cashIn ? ` · ${fmtGBP(cashIn)} cash` : ''}${last ? ` · last checked ${esc(fmtDate(last))}` : ''}</div></div>
   ${items.length ? `<div class="card">
     <div class="between"><strong style="font-size:14px">Kit check</strong><span class="big" style="font-size:20px;color:var(--sand)">${done} / ${items.length}</span></div>
     <div class="bar"><div style="width:${Math.round(done / items.length * 100)}%;background:var(--green)"></div></div>
@@ -277,12 +285,34 @@ function viewKitDetail(name) {
   </div>
   <div class="stack">${items.map((i) => `<div class="check-wrap"><button class="list-row check-row" data-action="toggle-check" data-id="${i.id}" aria-pressed="${ui.checks.has(i.id)}">
       <span class="box">${ui.checks.has(i.id) ? ICON.tick : ''}</span>
-      <span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([i.type === 'food' ? 'Food' : i.type === 'water' ? 'Water' : '', i.notes, i.type === 'kit' && i.intervalMonths ? `every ${i.intervalMonths} mo` : ''].filter(Boolean).join(' · ') || itemSub(i))}</span></span>
+      <span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([i.type === 'food' ? 'Food' : i.type === 'water' ? 'Water' : i.type === 'cash' ? 'Cash ' + fmtGBP(cashValue(i)) : '', i.notes, i.type === 'kit' && i.intervalMonths ? `every ${i.intervalMonths} mo` : ''].filter(Boolean).join(' · ') || itemSub(i))}</span></span>
       ${dateChip(i)}</button>
       <a class="icon-btn edit-btn" href="#/edit/${i.id}" aria-label="Edit ${esc(i.name)}">${ICON.edit}</a></div>`).join('')}</div>
   <button class="btn ${done ? 'btn-primary' : 'btn-secondary'} btn-block" data-action="complete-check" data-kit="${esc(name)}" ${done ? '' : 'disabled'}>${done === items.length ? 'Complete kit check' : done ? `Save check (${done} of ${items.length} ticked)` : 'Tick items to check them off'}</button>`
   : '<div class="empty">No items in this kit.</div>'}
-  <div class="grid2"><a class="btn btn-secondary" href="#/add/kit/${encodeURIComponent(name)}">Add equipment</a><a class="btn btn-secondary" href="#/add/food/${encodeURIComponent(name)}">Add food</a></div>`;
+  <div class="grid2"><a class="btn btn-secondary" href="#/add/kit/${encodeURIComponent(name)}">Add equipment</a><a class="btn btn-secondary" href="#/add/food/${encodeURIComponent(name)}">Add food</a><a class="btn btn-secondary" href="#/add/water/${encodeURIComponent(name)}">Add water</a><a class="btn btn-secondary" href="#/add/cash/${encodeURIComponent(name)}">Add cash</a></div>`;
+}
+
+function viewCash() {
+  const s = db.settings, cash = byType('cash'), total = cashTotal(cash);
+  const group = (key) => {
+    const g = {};
+    cash.forEach((i) => { const k = (key === 'kit' ? i.kit : i.location) || (key === 'kit' ? 'Not in a kit' : 'No location'); g[k] = (g[k] || 0) + cashValue(i); });
+    return Object.entries(g).sort((a, b) => b[1] - a[1]);
+  };
+  const table = (title, rows) => rows.length ? `<div class="stack"><h2>${title}</h2>${rows.map(([k, v]) => `<div class="list-row"><span class="main"><span class="title">${esc(k)}</span></span><strong>${fmtGBP(v)}</strong></div>`).join('')}</div>` : '';
+  const pct = s.cashTarget ? Math.max(2, Math.min(100, Math.round(total / s.cashTarget * 100))) : 0;
+  return `<a class="link-btn" href="#/kit" style="align-self:flex-start">${ICON.back} Kit</a>
+  ${header('Cash', `${cash.length} entr${cash.length === 1 ? 'y' : 'ies'}`, addBtn('cash'))}
+  <div class="card">
+    <span class="eyebrow">Cash stored</span>
+    <div class="row" style="align-items:baseline;gap:8px"><span class="big" style="font-size:52px;color:var(--green)">${fmtGBP(total)}</span></div>
+    ${s.cashTarget ? `<div class="bar"><div style="width:${pct}%;background:var(--green)"></div></div>
+    <div class="between small"><span class="muted">Target ${fmtGBP(s.cashTarget)}</span><strong style="color:${total >= s.cashTarget ? 'var(--green)' : 'var(--amber)'}">${total >= s.cashTarget ? 'Target met' : `${fmtGBP(s.cashTarget - total)} short`}</strong></div>` : '<div class="tiny muted">Set a cash target in Settings if you want one.</div>'}
+  </div>
+  ${table('By kit', group('kit'))}
+  ${table('By location', group('location'))}
+  <div class="stack"><h2>All cash (${cash.length})</h2>${cash.length ? [...cash].sort((a, b) => cashValue(b) - cashValue(a)).map(itemRow).join('') : `<a class="btn btn-secondary" href="#/add/cash">Add cash</a>`}</div>`;
 }
 
 function viewCalendar() {
@@ -323,7 +353,7 @@ function viewCalendar() {
 /* ---------- add / edit ---------- */
 
 function blankDraft(type = 'food', kit = '') {
-  return { id: null, type, name: '', qty: '1', size: '', kcalPerUnit: '', category: '', litresEach: '', kit, intervalMonths: '', date: '', location: '', barcode: '', notes: '', lastChecked: '' };
+  return { id: null, type, name: '', qty: '1', size: '', kcalPerUnit: '', category: '', litresEach: '', valueEach: '', kit, intervalMonths: '', date: '', location: '', barcode: '', notes: '', lastChecked: '' };
 }
 
 function field(key, label, attrs = '', type = 'text') {
@@ -335,8 +365,8 @@ const datalist = (id, opts) => `<datalist id="${id}">${opts.map((o) => `<option 
 
 function viewForm() {
   const d = ui.draft, L = ui.lookup, editing = !!d.id;
-  const typeSeg = `<div class="seg" style="grid-template-columns:repeat(3,minmax(0,1fr))">
-    ${[['food', 'Food'], ['water', 'Water'], ['kit', 'Equipment']].map(([t, l]) => `<button aria-pressed="${d.type === t}" data-action="set-type" data-type="${t}">${l}</button>`).join('')}</div>`;
+  const typeSeg = `<div class="seg" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+    ${[['food', 'Food'], ['water', 'Water'], ['kit', 'Kit'], ['cash', 'Cash']].map(([t, l]) => `<button aria-pressed="${d.type === t}" data-action="set-type" data-type="${t}">${l}</button>`).join('')}</div>`;
   const locations = [...new Set(db.items.map((i) => i.location).filter(Boolean))];
 
   const lookupBlock = d.type !== 'food' ? '' : `
@@ -350,15 +380,15 @@ function viewForm() {
     ${L.status === 'found' ? `<div class="alert good">${ICON.ok}<div class="stack" style="gap:3px"><span class="head">Found on Open Food Facts${L.source === 'cache' ? ' (saved copy)' : ''}</span><span class="tiny">${esc(L.summary)}</span><span class="tiny muted">Check the details, then add the expiry date from the pack. Data from <a href="https://world.openfoodfacts.org/" target="_blank" rel="noopener">Open Food Facts</a>, ODbL.</span></div></div>` : ''}
     ${L.status === 'missing' ? `<div class="alert warn">${ICON.info}<div class="stack" style="gap:3px"><span class="head">${esc(L.head)}</span><span class="tiny">${esc(L.msg)}</span></div></div>` : ''}`;
 
-  const food = d.type === 'food', water = d.type === 'water', kit = d.type === 'kit';
+  const food = d.type === 'food', water = d.type === 'water', kit = d.type === 'kit', cash = d.type === 'cash';
   return `<div class="row" style="justify-content:space-between">
     <a class="link-btn" href="${esc(ui.returnTo || '#/home')}">Cancel</a><h2>${editing ? 'Edit item' : 'Add item'}</h2><span style="width:56px"></span></div>
   ${editing ? '' : typeSeg}
   ${lookupBlock}
-  ${field('name', 'Name', `required placeholder="${food ? 'e.g. Chopped tomatoes' : water ? 'e.g. Jerrycan' : 'e.g. Head torch'}"`)}
+  ${field('name', 'Name', `required placeholder="${food ? 'e.g. Chopped tomatoes' : water ? 'e.g. Jerrycan' : cash ? 'e.g. £20 notes' : 'e.g. Head torch'}"`)}
   <div class="grid2">
     ${field('qty', 'Quantity', 'inputmode="decimal" min="0" step="any"', 'number')}
-    ${water ? field('litresEach', 'Litres each', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : field('size', food ? 'Pack size' : 'Details', `placeholder="${food ? '400 g tin' : 'AAA batteries'}"`)}
+    ${cash ? field('valueEach', 'Value each (£)', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : water ? field('litresEach', 'Litres each', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : field('size', food ? 'Pack size' : 'Details', `placeholder="${food ? '400 g tin' : 'AAA batteries'}"`)}
   </div>
   ${food ? `<div class="grid2">${field('kcalPerUnit', 'kcal per item', 'inputmode="decimal" min="0" step="any" placeholder="350"', 'number')}${field('category', 'Category', 'list="dl-cat" placeholder="Tinned"')}</div>${datalist('dl-cat', FOOD_CATEGORIES)}` : ''}
   ${kit ? `<div class="grid2">${field('kit', 'Kit', 'list="dl-kit" placeholder="Grab bag"')}
@@ -367,9 +397,10 @@ function viewForm() {
     </select></div></div>${datalist('dl-kit', kitNames())}` : ''}
   ${kit ? '' : `${field('kit', 'Packed in a kit (optional)', 'list="dl-kit" placeholder="e.g. Grab bag"')}${datalist('dl-kit', kitNames())}`}
   <div class="grid2">
-    ${field('date', food ? 'Expiry date' : water ? 'Rotate by' : 'Next check', '', 'date')}
+    ${field('date', food ? 'Expiry date' : water ? 'Rotate by' : cash ? 'Next count (optional)' : 'Next check', '', 'date')}
     ${field('location', 'Location', 'list="dl-loc" placeholder="Garage"')}
   </div>${datalist('dl-loc', locations.length ? locations : ['Kitchen cupboard', 'Garage', 'Loft', 'Hallway cupboard', 'Vehicle'])}
+  ${cash && num(d.valueEach) ? `<div class="small muted">Total ${fmtGBP((num(d.qty) ?? 1) * num(d.valueEach))}</div>` : ''}
   <div class="field"><label for="f-notes">Notes</label><textarea id="f-notes" data-field="notes" placeholder="Optional">${esc(d.notes)}</textarea></div>
   <button class="btn btn-primary btn-block" data-action="save">${editing ? 'Save changes' : 'Save item'}</button>
   ${editing ? '<button class="btn btn-danger btn-block" data-action="delete">Delete item</button>' : ''}`;
@@ -385,6 +416,7 @@ function viewSettings() {
   <div class="card"><h2>Household</h2>
     <div class="grid2">${num('household', 'People', 1, 50, 'in the household')}${num('targetDays', 'Target', 1, 730, 'days of supply')}</div>
     <div class="grid2">${num('kcalPerPerson', 'Calories', 500, 6000, 'kcal per person per day')}${num('litresPerDay', 'Water', 1, 20, 'litres per person per day')}</div>
+    <div class="grid2">${num('cashTarget', 'Cash target', 0, 100000, '£ in total (0 for none)')}</div>
   </div>
 
   <div class="card"><h2>Backup &amp; spreadsheet</h2>
@@ -399,7 +431,7 @@ function viewSettings() {
       ${P.items.length ? `<button class="btn btn-primary btn-block" data-action="import-merge">${db.items.length ? 'Merge · update matching items, add the rest' : 'Import'}</button>
       ${db.items.length ? `<button class="btn btn-danger btn-block" data-action="import-replace">Replace all ${db.items.length} current items</button>` : ''}` : ''}
       <button class="btn btn-secondary btn-block" data-action="import-cancel">Cancel</button></div>` : ''}
-    <p class="tiny muted" style="margin:0">Columns: type (food, water or kit), name, quantity, size, kcal_per_unit, category, litres_each, kit, check_interval_months, date (YYYY-MM-DD or DD/MM/YYYY), location, barcode, last_checked, notes. Leave id blank for new rows.</p>
+    <p class="tiny muted" style="margin:0">Columns: type (food, water, kit or cash), name, quantity, size, kcal_per_unit, category, litres_each, kit, check_interval_months, date (YYYY-MM-DD or DD/MM/YYYY), location, barcode, last_checked, notes, value_each (£, for cash). Leave id blank for new rows.</p>
   </div>
 
   <div class="card"><h2>Data</h2>
@@ -429,6 +461,7 @@ function route() {
     case 'food': html = viewFood(a); break;
     case 'kit': html = a ? viewKitDetail(a) : viewKit(); if (!a) ui.checks.clear(); break;
     case 'calendar': html = viewCalendar(); break;
+    case 'cash': html = viewCash(); tab = 'kit'; break;
     case 'add':
       if (!ui.draft || ui.draft.id || ui.draftRoute !== location.hash) {
         ui.draft = blankDraft(a || 'food', b || ''); ui.lookup = { status: 'idle' }; ui.filled = new Set(); ui.draftRoute = location.hash;
@@ -541,6 +574,7 @@ function saveDraft() {
     kcalPerUnit: d.type === 'food' ? num(d.kcalPerUnit) : null,
     category: d.type === 'food' ? String(d.category || '').trim() : '',
     litresEach: d.type === 'water' ? num(d.litresEach) : null,
+    valueEach: d.type === 'cash' ? num(d.valueEach) : null,
     kit: d.type === 'kit' ? (String(d.kit || '').trim() || 'Other') : String(d.kit || '').trim(),
     intervalMonths: d.type === 'kit' ? num(d.intervalMonths) : null,
     date: d.date || '', location: String(d.location || '').trim(),
@@ -576,7 +610,7 @@ async function exportCsv() {
 
 function sampleItems() {
   const t = todayISO(), d = (n) => addDays(t, n), mo = (n) => addMonths(t, n);
-  const I = (o) => ({ id: newId(), qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', ...o });
+  const I = (o) => ({ id: newId(), qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, valueEach: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', ...o });
   return [
     I({ type: 'food', name: 'UHT milk', qty: 6, size: '1 L', kcalPerUnit: 460, category: 'Drinks', date: d(2), location: 'Kitchen cupboard' }),
     I({ type: 'food', name: 'Chopped tomatoes', qty: 8, size: '400 g tin', kcalPerUnit: 84, category: 'Tinned', date: d(11), location: 'Garage' }),
@@ -593,7 +627,10 @@ function sampleItems() {
     I({ type: 'kit', name: 'Foil blankets', qty: 4, kit: 'Grab bag', date: '' }),
     I({ type: 'kit', name: 'Generator run test', kit: 'Home power & light', intervalMonths: 1, date: d(8), notes: '30 minute run' }),
     I({ type: 'kit', name: 'Handheld radios', qty: 2, kit: 'Comms', intervalMonths: 1, date: d(14), notes: 'Charge and test' }),
-    I({ type: 'kit', name: 'Jump starter', kit: 'Vehicle kit', intervalMonths: 3, date: mo(1) })
+    I({ type: 'kit', name: 'Jump starter', kit: 'Vehicle kit', intervalMonths: 3, date: mo(1) }),
+    I({ type: 'cash', name: '£20 notes', qty: 10, valueEach: 20, location: 'Cash box', date: mo(6) }),
+    I({ type: 'cash', name: 'Mixed notes and coins', qty: 1, valueEach: 100, kit: 'Grab bag', location: 'Hallway cupboard' }),
+    I({ type: 'cash', name: '£10 notes', qty: 5, valueEach: 10, kit: 'Vehicle kit', location: 'Vehicle' })
   ];
 }
 
