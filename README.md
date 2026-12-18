@@ -1,6 +1,6 @@
 # Prepping Supply Tracker — offline web app
 
-Tracks food, water and kit on your phone: days of supply, expiry and rotation
+Tracks food, water, kit and emergency cash on your phone: days of supply, expiry and rotation
 dates, kit checks, and a calendar. Works with no signal once installed.
 All data stays on the phone; nothing is sent anywhere except barcode lookups
 to Open Food Facts.
@@ -36,10 +36,27 @@ reads it back: *Merge* updates matching items and adds new ones, *Replace*
 swaps everything. Export regularly — clearing Safari website data, or iOS
 removing data for a web app you have not opened in weeks, deletes it.
 
-CSV columns: `id, type (food|water|kit), name, quantity, size, kcal_per_unit,
+CSV columns: `id, type (food|water|kit|cash), name, quantity, size, kcal_per_unit,
 category, litres_each, kit, check_interval_months, date, location, barcode,
-last_checked, notes`. Dates as YYYY-MM-DD or DD/MM/YYYY. Leave `id` blank for
+last_checked, notes, value_each, ingredient, ingredient_amount`. For cash, `value_each` is in £ (e.g. quantity
+10, value_each 20 for ten £20 notes); older files without it still import. Dates as YYYY-MM-DD or DD/MM/YYYY. Leave `id` blank for
 new rows.
+
+## Days of food (meal plan)
+
+Days of food come from the prepping meal plan in `meals.js`, not calories.
+Each food item is matched to a meal-plan ingredient from its name (e.g.
+"Tilda basmati rice" → Rice) and its amount is read from the pack size (e.g.
+"1 kg bag"). Either can be overridden on the item, or set to "Not in the meal
+plan". The app follows the 7-day rotation, three meals a day for the family of
+four (scaled to the household size in Settings), using up stock until a day
+can't be fully cooked. The Food screen shows what runs out first and what is
+short for the target. Store-cupboard staples (salt, spices, garlic granules,
+sugar, lemon juice) are listed but don't limit the count. Leftover-lunch days
+count as chickpea salad, and the bean stew counts 300 g rice.
+
+The Recipe Book (Settings › Recipe Book) holds every recipe's ingredients,
+method and the rotation.
 
 ## Updating the app
 
@@ -53,6 +70,7 @@ with signal (close and reopen it once more if it still shows the old one).
 |---|---|
 | index.html, styles.css | App shell and look |
 | app.js | Screens, storage, kit checks, calendar, settings |
+| meals.js | Meal plan recipes, rotation and days-of-food maths |
 | openfoodfacts.js | Barcode lookup, field mapping, on-device cache |
 | scanner.js | Camera scanning wrapper |
 | csv.js | CSV export / import with row-by-row validation |
@@ -63,6 +81,7 @@ with signal (close and reopen it once more if it still shows the old one).
 
 - No push reminders: iPhone web apps cannot reliably schedule notifications
   without a server. Due and overdue items show on Home and in the calendar.
+- Days of food only count items whose name matches a meal-plan ingredient (or that are set by hand) and that have a pack size.
 - Calories are only as good as the Open Food Facts entry; check them, and
   expiry dates are always typed in from the pack.
 
