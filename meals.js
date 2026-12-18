@@ -45,6 +45,64 @@ export const INGREDIENTS = {
   ground_almonds: { name: 'Ground almonds', unit: 'g', pack: '200 g bag' }
 };
 
+/* ---------- automatic matching by item name ---------- */
+// [keywords, words that rule a match out]. The longest matching keyword wins.
+const MATCH = {
+  oats: [['rolled oats', 'porridge oats', 'jumbo oats', 'oats'], ['oatcake', 'oat cake', 'oat bar', 'oat milk']],
+  uht_milk: [['uht milk', 'long life milk', 'milk'], ['coconut', 'oat milk', 'condensed', 'powder', 'chocolate']],
+  dried_fruit: [['dried fruit', 'raisins', 'sultanas', 'dried apricots', 'apricots'], []],
+  peanut_butter: [['peanut butter'], []],
+  tuna: [['tuna'], []],
+  mackerel: [['mackerel'], []],
+  sweetcorn: [['sweetcorn', 'sweet corn'], []],
+  oil: [['olive oil', 'vegetable oil', 'rapeseed oil', 'sunflower oil', 'cooking oil'], ['in olive oil', 'in sunflower oil', 'in oil']],
+  oatcakes: [['oatcake', 'oat cake'], []],
+  chickpeas: [['chickpea', 'chick pea'], []],
+  chopped_tomatoes: [['chopped tomatoes', 'plum tomatoes', 'tinned tomatoes', 'tomatoes'], ['puree', 'purée', 'paste', 'ketchup', 'sun dried', 'sundried']],
+  vinegar: [['cider vinegar', 'vinegar'], []],
+  onion: [['onion'], ['granule', 'powder', 'pickled', 'crispy', 'fried onion']],
+  bulgur: [['bulgur', 'bulghur', 'bulgar'], []],
+  honey: [['honey'], []],
+  capers: [['caper'], []],
+  jam: [['jam', 'preserve', 'marmalade'], []],
+  fruit_pouch: [['fruit pouch', 'fruit puree', 'fruit purée', 'fruit squeeze'], []],
+  red_lentils: [['red lentil', 'lentils'], []],
+  spinach: [['spinach'], []],
+  rice: [['rice'], ['pudding', 'crispies', 'cake', 'noodle', 'rice milk']],
+  pasta: [['pasta', 'penne', 'fusilli', 'spaghetti', 'macaroni', 'farfalle', 'conchiglie', 'rigatoni'], ['pasta sauce']],
+  apples: [['apple'], ['juice', 'sauce', 'cider', 'puree', 'purée', 'pouch', 'dried', 'crisps']],
+  tomato_puree: [['tomato purée', 'tomato puree', 'tomato paste'], []],
+  curry_paste: [['red curry paste', 'thai curry paste', 'curry paste'], []],
+  coconut_milk: [['coconut milk', 'coconut cream'], []],
+  soy_sauce: [['soy sauce', 'soya sauce'], []],
+  kidney_beans: [['kidney bean'], []],
+  butter_beans: [['butter bean'], []],
+  stock_cubes: [['stock cube', 'stock pot', 'oxo', 'bouillon'], []],
+  carrots: [['carrot'], ['cake']],
+  ground_almonds: [['ground almond'], []]
+};
+
+/** Best meal-plan ingredient for an item name, or '' if none fits. */
+export function matchIngredient(name) {
+  const n = ' ' + String(name || '').toLowerCase().replace(/\s+/g, ' ') + ' ';
+  let best = '', score = 0;
+  for (const [key, [words, not]] of Object.entries(MATCH)) {
+    if (not.some((w) => n.includes(w))) continue;
+    for (const w of words) if (n.includes(w) && w.length > score) { best = key; score = w.length; }
+  }
+  return best;
+}
+
+/** How many family batches of one recipe the stock makes on its own, and what limits it. */
+export function recipeBatches(r, stock, scale = 1) {
+  let n = Infinity, limiter = null;
+  for (const [k, v] of Object.entries(r.uses)) {
+    const can = Math.floor(((stock[k] || 0) + 1e-9) / (v * r.batch * scale));
+    if (can < n) { n = can; limiter = k; }
+  }
+  return { n, limiter };
+}
+
 /** Not counted towards days: check these are in the cupboard. */
 export const STAPLES = [
   'Salt', 'Black pepper', 'Garlic granules', 'Sugar', 'Lemon juice (bottled)', 'Ground cumin / cumin seeds',

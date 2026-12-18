@@ -45,8 +45,10 @@ new rows.
 ## Days of food (meal plan)
 
 Days of food come from the prepping meal plan in `meals.js`, not calories.
-Each food item can be linked to a meal-plan ingredient (e.g. Rice, 1000 g per
-bag). The app follows the 7-day rotation, three meals a day for the family of
+Each food item is matched to a meal-plan ingredient from its name (e.g.
+"Tilda basmati rice" → Rice) and its amount is read from the pack size (e.g.
+"1 kg bag"). Either can be overridden on the item, or set to "Not in the meal
+plan". The app follows the 7-day rotation, three meals a day for the family of
 four (scaled to the household size in Settings), using up stock until a day
 can't be fully cooked. The Food screen shows what runs out first and what is
 short for the target. Store-cupboard staples (salt, spices, garlic granules,
@@ -79,7 +81,7 @@ with signal (close and reopen it once more if it still shows the old one).
 
 - No push reminders: iPhone web apps cannot reliably schedule notifications
   without a server. Due and overdue items show on Home and in the calendar.
-- Days of food only count items linked to a meal-plan ingredient.
+- Days of food only count items whose name matches a meal-plan ingredient (or that are set by hand) and that have a pack size.
 - Calories are only as good as the Open Food Facts entry; check them, and
   expiry dates are always typed in from the pack.
 

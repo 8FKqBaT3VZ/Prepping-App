@@ -16,7 +16,7 @@ import { INGREDIENTS } from './meals.js';
 function ingredientKey(v) {
   const s = String(v || '').trim();
   if (!s) return '';
-  if (INGREDIENTS[s]) return s;
+  if (INGREDIENTS[s] || s === 'none') return s;
   const low = s.toLowerCase();
   const hit = Object.entries(INGREDIENTS).find(([, i]) => i.name.toLowerCase() === low || i.name.toLowerCase().replace(/ \(.*\)$/, '') === low);
   return hit ? hit[0] : null;
