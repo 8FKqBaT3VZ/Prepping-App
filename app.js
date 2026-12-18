@@ -4,8 +4,9 @@
 import { lookupBarcode, isValidBarcode } from './openfoodfacts.js';
 import { scanOnce, stopScanning, scannerAvailable, cameraErrorMessage } from './scanner.js';
 import { itemsToCsv, csvToItems } from './csv.js';
+import { INGREDIENTS, STAPLES, RECIPES, recipeById, ROTATION, ROTATION_LABEL, PLAN_HOUSEHOLD, planDays, needsFor, amountFromSize, fmtAmount } from './meals.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const STORE_KEY = 'pst-data-v1';
 const DEFAULT_KITS = ['Grab bag', 'Vehicle kit', 'Home power & light', 'Comms', 'First aid'];
 const FOOD_CATEGORIES = ['Tinned', 'Dry goods', 'Freeze-dried', 'Snacks', 'Drinks', 'Other'];
@@ -99,10 +100,22 @@ function supply() {
   const s = db.settings;
   const kcal = byType('food').reduce((a, i) => a + (num(i.qty) || 0) * (num(i.kcalPerUnit) || 0), 0);
   const litres = byType('water').reduce((a, i) => a + (num(i.qty) || 0) * (num(i.litresEach) || 0), 0);
-  const foodDays = kcal / (s.household * s.kcalPerPerson);
+  const stock = mealStock();
+  const plan = planDays(stock, mealScale());
+  const foodDays = plan.days;
   const waterDays = litres / (s.household * s.litresPerDay);
-  return { kcal, litres, foodDays, waterDays, overall: Math.min(foodDays, waterDays), limiter: waterDays < foodDays ? 'water' : 'food' };
+  return { kcal, litres, stock, foodDays, foodLimiter: plan.limiter, waterDays, overall: Math.min(foodDays, waterDays), limiter: waterDays < foodDays ? 'water' : 'food' };
 }
+/** Meal plan is written for 4; scale portions to the household size. */
+const mealScale = () => db.settings.household / PLAN_HOUSEHOLD;
+/** Amount of one item in its ingredient's unit: typed amount, else read from the pack size. */
+const ingAmount = (i) => num(i.ingredientAmount) ?? (INGREDIENTS[i.ingredient] ? amountFromSize(i.size, INGREDIENTS[i.ingredient].unit) : null);
+function mealStock() {
+  const stock = {};
+  byType('food').forEach((i) => { if (INGREDIENTS[i.ingredient]) stock[i.ingredient] = (stock[i.ingredient] || 0) + (num(i.qty) ?? 1) * (ingAmount(i) || 0); });
+  return stock;
+}
+const ingName = (k) => (INGREDIENTS[k] ? INGREDIENTS[k].name : k);
 const cashValue = (i) => (num(i.qty) ?? 1) * (num(i.valueEach) || 0);
 const cashTotal = (items = byType('cash')) => items.reduce((a, i) => a + cashValue(i), 0);
 const EVENT_TYPE = { food: 'expiry', water: 'service', kit: 'check', cash: 'check' };
@@ -180,7 +193,7 @@ function viewHome() {
     ${nextCard(nextChk, 'Next check', 'check', 'var(--sand)', nextChk ? `#/kit/${encodeURIComponent(nextChk.item.kit || 'Other')}` : '#/kit')}
   </div>
   <div class="grid2">
-    <a class="card" href="#/food" style="gap:2px;padding:12px"><span class="stat">${sup.kcal >= 10000 ? Math.round(sup.kcal / 1000) + 'k' : fmtNum(sup.kcal)}</span><span class="tiny muted">kcal stored</span></a>
+    <a class="card" href="#/food" style="gap:2px;padding:12px"><span class="stat" style="font-size:17px;line-height:1.3">${sup.foodLimiter ? esc(ingName(sup.foodLimiter).replace(/ \(.*\)$/, '')) : 'None'}</span><span class="tiny muted">food runs out first</span></a>
     <a class="card" href="#/food/water" style="gap:2px;padding:12px"><span class="stat">${fmtNum(sup.litres)} L</span><span class="tiny muted">water</span></a>
     <a class="card" href="#/kit" style="gap:2px;padding:12px"><span class="stat">${inDate}/${kitItems.length}</span><span class="tiny muted">kit in date</span></a>
     <a class="card" href="#/cash" style="gap:2px;padding:12px"><span class="stat">${fmtGBP(Math.round(cashTotal()))}</span><span class="tiny muted">cash${s.cashTarget ? ` · target ${fmtGBP(s.cashTarget)}` : ' stored'}</span></a>
@@ -212,20 +225,29 @@ function viewFood(sub) {
   if (!water) {
     const food = byType('food');
     const dated = food.filter((i) => i.date).sort((a, b) => a.date.localeCompare(b.date));
-    const cats = {};
-    food.forEach((i) => { const c = i.category || 'Other'; (cats[c] ||= { kcal: 0, n: 0 }); cats[c].kcal += (num(i.qty) || 0) * (num(i.kcalPerUnit) || 0); cats[c].n += num(i.qty) || 0; });
-    const perDay = s.household * s.kcalPerPerson;
+    const need = needsFor(s.targetDays, mealScale());
+    const rows = Object.keys(INGREDIENTS).map((k) => {
+      const have = sup.stock[k] || 0, want = need[k] || 0;
+      return { k, have, want, short: Math.max(0, want - have), ratio: want ? have / want : 1 };
+    }).sort((a, b) => a.ratio - b.ratio || ingName(a.k).localeCompare(ingName(b.k)));
+    const shortN = rows.filter((r) => r.short > 1e-9).length;
+    const extras = food.filter((i) => !INGREDIENTS[i.ingredient]);
+    const ingRow = (r) => { const u = INGREDIENTS[r.k].unit; return `<div class="list-row"><span class="main"><span class="title">${esc(ingName(r.k))}</span><span class="sub">Have ${esc(fmtAmount(r.have, u))} · need ${esc(fmtAmount(r.want, u))}</span></span>${r.short > 1e-9 ? `<span class="chip ${r.have ? 'soon' : 'urgent'}">${esc(fmtAmount(r.short, u))} short</span>` : '<span class="chip ok">Enough</span>'}</div>`; };
     return `${header('Food &amp; water', `Household of ${s.household}`, addBtn('food'))}${seg}
     <div class="card">
-      <span class="eyebrow">Days of supply</span>
-      <div class="row" style="align-items:baseline;gap:8px"><span class="big" style="font-size:52px;color:var(--sand)">${Math.floor(sup.foodDays)}</span><span>days of food</span></div>
-      <div class="small muted">${fmtNum(sup.kcal)} kcal stored · ${fmtNum(s.kcalPerPerson)} kcal per person per day</div>
+      <span class="eyebrow">Days on the meal plan</span>
+      <div class="row" style="align-items:baseline;gap:8px"><span class="big" style="font-size:52px;color:var(--sand)">${sup.foodDays}</span><span>days of food</span></div>
+      <div class="small muted">${sup.foodLimiter ? `Day ${sup.foodDays + 1} can't be cooked: ${esc(ingName(sup.foodLimiter))} runs out first.` : 'Every planned meal is covered.'} Three meals a day from the 7-day rotation${s.household !== PLAN_HOUSEHOLD ? `, scaled from 4 to ${s.household} people` : ''}.</div>
       ${bar(sup.foodDays, 'var(--sand)')}
       <div class="between small"><span class="muted">Target ${s.targetDays} days</span><strong style="color:${sup.foodDays >= s.targetDays ? 'var(--green)' : 'var(--amber)'}">${shortBy(sup.foodDays)}</strong></div>
+      <a class="link-btn" href="#/recipes" style="align-self:flex-start">Recipe Book and rotation</a>
     </div>
     <div class="stack"><div class="between"><h2>Use first</h2><span class="tiny muted">Oldest stock first</span></div>
       ${dated.length ? dated.slice(0, 5).map(itemRow).join('') : '<div class="empty">No food with expiry dates yet.</div>'}</div>
-    ${Object.keys(cats).length ? `<div class="stack"><h2>Categories</h2><div class="grid2">${Object.entries(cats).map(([c, v]) => `<div class="card" style="padding:14px;gap:4px"><strong style="font-size:14px">${esc(c)}</strong><span class="small">${fmtNum(v.n)} items</span><span class="tiny muted">${fmtNum(v.kcal)} kcal · ${(v.kcal / perDay).toFixed(1)} days</span></div>`).join('')}</div></div>` : ''}
+    <div class="stack"><div class="between"><h2>Ingredients for ${s.targetDays} days</h2><span class="tiny muted">${shortN ? `${shortN} short` : 'All covered'}</span></div>
+      ${rows.map(ingRow).join('')}
+      <div class="tiny muted">Not counted, but check you have them: ${esc(STAPLES.join(', '))}.</div></div>
+    ${extras.length ? `<div class="stack"><h2>Not in the meal plan (${extras.length})</h2><div class="tiny muted">Snacks and extras. They don't add to days of food. Edit an item and pick its meal-plan ingredient if it is one.</div>${[...extras].sort((a, b) => a.name.localeCompare(b.name)).map(itemRow).join('')}</div>` : ''}
     <div class="stack"><h2>All food (${food.length})</h2>${food.length ? [...food].sort((a, b) => a.name.localeCompare(b.name)).map(itemRow).join('') : `<a class="btn btn-secondary" href="#/add/food">Add food</a>`}</div>`;
   }
   const w = byType('water');
@@ -353,7 +375,7 @@ function viewCalendar() {
 /* ---------- add / edit ---------- */
 
 function blankDraft(type = 'food', kit = '') {
-  return { id: null, type, name: '', qty: '1', size: '', kcalPerUnit: '', category: '', litresEach: '', valueEach: '', kit, intervalMonths: '', date: '', location: '', barcode: '', notes: '', lastChecked: '' };
+  return { id: null, type, name: '', qty: '1', size: '', kcalPerUnit: '', category: '', litresEach: '', valueEach: '', ingredient: '', ingredientAmount: '', kit, intervalMonths: '', date: '', location: '', barcode: '', notes: '', lastChecked: '' };
 }
 
 function field(key, label, attrs = '', type = 'text') {
@@ -362,6 +384,16 @@ function field(key, label, attrs = '', type = 'text') {
   return `<div class="field"><label for="f-${key}">${label}</label><input id="f-${key}" class="${filled.trim()}" type="${type}" data-field="${key}" value="${esc(v)}" ${attrs}></div>`;
 }
 const datalist = (id, opts) => `<datalist id="${id}">${opts.map((o) => `<option value="${esc(o)}"></option>`).join('')}</datalist>`;
+
+function ingredientFields() {
+  const d = ui.draft, ing = INGREDIENTS[d.ingredient];
+  const opts = Object.entries(INGREDIENTS).sort((a, b) => a[1].name.localeCompare(b[1].name));
+  const unitWord = ing ? { g: 'grams', ml: 'ml', tin: 'tins', each: 'number', pouch: 'pouches' }[ing.unit] : '';
+  return `<div class="grid2"><div class="field"><label for="f-ingredient">Meal-plan ingredient</label><select id="f-ingredient" data-field="ingredient">
+      <option value="">Not in the meal plan</option>${opts.map(([k, v]) => `<option value="${k}" ${d.ingredient === k ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
+    ${ing ? field('ingredientAmount', `Each item holds (${unitWord})`, `inputmode="decimal" min="0" step="any" placeholder="${esc(String(amountFromSize(ing.pack, ing.unit) ?? 1))}"`, 'number') : '<span></span>'}</div>
+  ${ing ? `<div class="tiny muted" style="margin-top:-6px">e.g. ${esc(ing.pack)} = ${esc(fmtAmount(amountFromSize(ing.pack, ing.unit) ?? 1, ing.unit))}. Leave blank to read it from the pack size.</div>` : ''}`;
+}
 
 function viewForm() {
   const d = ui.draft, L = ui.lookup, editing = !!d.id;
@@ -390,6 +422,7 @@ function viewForm() {
     ${field('qty', 'Quantity', 'inputmode="decimal" min="0" step="any"', 'number')}
     ${cash ? field('valueEach', 'Value each (£)', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : water ? field('litresEach', 'Litres each', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : field('size', food ? 'Pack size' : 'Details', `placeholder="${food ? '400 g tin' : 'AAA batteries'}"`)}
   </div>
+  ${food ? ingredientFields() : ''}
   ${food ? `<div class="grid2">${field('kcalPerUnit', 'kcal per item', 'inputmode="decimal" min="0" step="any" placeholder="350"', 'number')}${field('category', 'Category', 'list="dl-cat" placeholder="Tinned"')}</div>${datalist('dl-cat', FOOD_CATEGORIES)}` : ''}
   ${kit ? `<div class="grid2">${field('kit', 'Kit', 'list="dl-kit" placeholder="Grab bag"')}
     <div class="field"><label for="f-interval">Check / service</label><select id="f-interval" data-field="intervalMonths">
@@ -406,6 +439,36 @@ function viewForm() {
   ${editing ? '<button class="btn btn-danger btn-block" data-action="delete">Delete item</button>' : ''}`;
 }
 
+/* ---------- recipe book ---------- */
+
+function viewRecipes() {
+  const groups = ['Breakfast', 'Lunch', 'Dinner'];
+  const row = (r) => `<a class="list-row" href="#/recipes/${r.id}"><span class="main"><span class="title">${esc(r.name)}</span><span class="sub">${esc([r.serves, r.time, r.kcal].join(' · '))}</span></span>${ICON.chev}</a>`;
+  return `<div class="row" style="justify-content:space-between"><a class="link-btn" href="#/settings">${ICON.back} Settings</a><span></span></div>
+  <h1>Recipe Book</h1>
+  <p class="small muted" style="margin:0">Shelf-stable, no-oven meals for the family of four. One-pot or no-cook.</p>
+  ${groups.map((g) => `<div class="stack"><h2>${g}${g === 'Lunch' ? ' (no cooking)' : g === 'Dinner' ? ' (one pot, no oven)' : ''}</h2>${RECIPES.filter((r) => r.meal === g).map(row).join('')}</div>`).join('')}
+  <div class="stack"><h2>7-day rotation</h2><div class="tiny muted">Days 8–14 repeat days 1–7. Fresh carrots, apples and onions are used first.</div>
+    ${ROTATION.map((day, i) => `<div class="card" style="padding:12px;gap:4px"><strong style="font-size:14px">Day ${i + 1}</strong>
+      ${day.map((id, m) => `<a href="#/recipes/${id}" class="small" style="color:var(--text)"><span class="muted">${['Breakfast', 'Lunch', 'Dinner'][m]}:</span> ${esc(m === 1 && ROTATION_LABEL[i] ? ROTATION_LABEL[i] : recipeById[id].name)}</a>`).join('')}</div>`).join('')}</div>
+  <div class="card"><h2>Notes</h2>
+    <p class="small" style="margin:0"><strong>Calories:</strong> one portion of each meal gives an adult about 1,500–1,900 kcal a day. Snacks such as biscuits, nuts, chocolate or extra oatcakes close the gap. You'll need more than usual in winter without heating.</p>
+    <p class="small" style="margin:0"><strong>Nuts:</strong> peanut butter is in the oats, PB&amp;J oatcakes and Thai curry, and ground almonds are in the korma. Each has a swap noted.</p>
+    <p class="small" style="margin:0"><strong>Fuel:</strong> breakfast and all the lunches need no fuel. The mackerel bowl's bulgur can be soaked in cold water.</p>
+  </div>`;
+}
+
+function viewRecipe(id) {
+  const r = recipeById[id];
+  if (!r) return viewRecipes();
+  return `<div class="row" style="justify-content:space-between"><a class="link-btn" href="#/recipes">${ICON.back} Recipe Book</a><span></span></div>
+  <div class="stack" style="gap:4px"><span class="eyebrow">${esc(r.meal)}</span><h1>${esc(r.name)}</h1><div class="small muted">${esc([r.serves, r.time, r.kcal].join(' · '))}</div></div>
+  <div class="alert good">${ICON.ok}<span class="small"><strong>Family of 4:</strong> ${esc(r.batchNote)}</span></div>
+  <div class="card"><h2>Ingredients</h2><ul class="small" style="margin:0;padding-left:20px;display:grid;gap:4px">${r.ingredients.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
+  <div class="card"><h2>Method</h2><ol class="small" style="margin:0;padding-left:20px;display:grid;gap:8px">${r.method.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
+  ${r.note ? `<p class="small muted" style="margin:0"><strong>Note:</strong> ${esc(r.note)}</p>` : ''}</div>`;
+}
+
 /* ---------- settings ---------- */
 
 function viewSettings() {
@@ -415,8 +478,12 @@ function viewSettings() {
   <h1>Settings</h1>
   <div class="card"><h2>Household</h2>
     <div class="grid2">${num('household', 'People', 1, 50, 'in the household')}${num('targetDays', 'Target', 1, 730, 'days of supply')}</div>
-    <div class="grid2">${num('kcalPerPerson', 'Calories', 500, 6000, 'kcal per person per day')}${num('litresPerDay', 'Water', 1, 20, 'litres per person per day')}</div>
-    <div class="grid2">${num('cashTarget', 'Cash target', 0, 100000, '£ in total (0 for none)')}</div>
+    <div class="grid2">${num('litresPerDay', 'Water', 1, 20, 'litres per person per day')}${num('cashTarget', 'Cash target', 0, 100000, '£ in total (0 for none)')}</div>
+    <p class="tiny muted" style="margin:0">Days of food come from the meal plan, which is written for 4 people and scaled to the household.</p>
+  </div>
+
+  <div class="card"><h2>Meal plan</h2>
+    <a class="list-row" href="#/recipes"><span class="main"><span class="title">Recipe Book</span><span class="sub">${RECIPES.length} recipes, methods and the 7-day rotation</span></span>${ICON.chev}</a>
   </div>
 
   <div class="card"><h2>Backup &amp; spreadsheet</h2>
@@ -431,7 +498,7 @@ function viewSettings() {
       ${P.items.length ? `<button class="btn btn-primary btn-block" data-action="import-merge">${db.items.length ? 'Merge · update matching items, add the rest' : 'Import'}</button>
       ${db.items.length ? `<button class="btn btn-danger btn-block" data-action="import-replace">Replace all ${db.items.length} current items</button>` : ''}` : ''}
       <button class="btn btn-secondary btn-block" data-action="import-cancel">Cancel</button></div>` : ''}
-    <p class="tiny muted" style="margin:0">Columns: type (food, water, kit or cash), name, quantity, size, kcal_per_unit, category, litres_each, kit, check_interval_months, date (YYYY-MM-DD or DD/MM/YYYY), location, barcode, last_checked, notes, value_each (£, for cash). Leave id blank for new rows.</p>
+    <p class="tiny muted" style="margin:0">Columns: type (food, water, kit or cash), name, quantity, size, kcal_per_unit, category, litres_each, kit, check_interval_months, date (YYYY-MM-DD or DD/MM/YYYY), location, barcode, last_checked, notes, value_each (£, for cash), ingredient (meal-plan ingredient), ingredient_amount (per item, in g, ml or count). Leave id blank for new rows.</p>
   </div>
 
   <div class="card"><h2>Data</h2>
@@ -477,6 +544,7 @@ function route() {
       html = viewForm(); hideTabs = true; tab = null; break;
     }
     case 'settings': html = viewSettings(); hideTabs = true; tab = null; break;
+    case 'recipes': html = a ? viewRecipe(a) : viewRecipes(); hideTabs = true; tab = null; break;
     default: html = viewHome(); tab = 'home';
   }
   if (r !== 'add' && r !== 'edit') { ui.draft = null; ui.draftRoute = null; ui.returnTo = location.hash || '#/home'; }
@@ -519,6 +587,8 @@ function applyLookup(result) {
     set('size', it.packSize);
     set('kcalPerUnit', it.kcalPerUnit);
     set('category', it.category);
+    set('ingredient', it.ingredient);
+    set('ingredientAmount', it.ingredientAmount);
     const kcalTxt = it.kcalPerUnit != null ? `${it.kcalPer100} kcal per 100 g × ${it.packSize} = ${it.kcalPerUnit} kcal each` : it.kcalPer100 != null ? `${it.kcalPer100} kcal per 100 g · pack size unknown, enter kcal per item` : 'No calorie data · enter kcal per item';
     ui.lookup = { status: 'found', source: result.source, summary: `${it.name || 'Unnamed product'} · ${kcalTxt}` };
   } else {
@@ -537,7 +607,7 @@ function applyLookup(result) {
 function localBarcodeMatch(code) {
   const it = db.items.find((i) => i.barcode === code && i.type === 'food');
   if (!it) return null;
-  return { found: true, source: 'cache', item: { name: it.name, brand: '', packSize: it.size, kcalPer100: null, kcalPerUnit: num(it.kcalPerUnit), category: it.category } };
+  return { found: true, source: 'cache', item: { name: it.name, brand: '', packSize: it.size, kcalPer100: null, kcalPerUnit: num(it.kcalPerUnit), category: it.category, ingredient: it.ingredient, ingredientAmount: it.ingredientAmount } };
 }
 
 async function doLookup(code) {
@@ -575,6 +645,8 @@ function saveDraft() {
     category: d.type === 'food' ? String(d.category || '').trim() : '',
     litresEach: d.type === 'water' ? num(d.litresEach) : null,
     valueEach: d.type === 'cash' ? num(d.valueEach) : null,
+    ingredient: d.type === 'food' && INGREDIENTS[d.ingredient] ? d.ingredient : '',
+    ingredientAmount: d.type === 'food' && INGREDIENTS[d.ingredient] ? num(d.ingredientAmount) : null,
     kit: d.type === 'kit' ? (String(d.kit || '').trim() || 'Other') : String(d.kit || '').trim(),
     intervalMonths: d.type === 'kit' ? num(d.intervalMonths) : null,
     date: d.date || '', location: String(d.location || '').trim(),
@@ -610,13 +682,16 @@ async function exportCsv() {
 
 function sampleItems() {
   const t = todayISO(), d = (n) => addDays(t, n), mo = (n) => addMonths(t, n);
-  const I = (o) => ({ id: newId(), qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, valueEach: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', ...o });
+  const I = (o) => ({ id: newId(), qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, valueEach: null, ingredient: '', ingredientAmount: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', ...o });
   return [
-    I({ type: 'food', name: 'UHT milk', qty: 6, size: '1 L', kcalPerUnit: 460, category: 'Drinks', date: d(2), location: 'Kitchen cupboard' }),
-    I({ type: 'food', name: 'Chopped tomatoes', qty: 8, size: '400 g tin', kcalPerUnit: 84, category: 'Tinned', date: d(11), location: 'Garage' }),
+    I({ type: 'food', name: 'UHT milk', qty: 6, size: '1 L', ingredient: 'uht_milk', kcalPerUnit: 460, category: 'Drinks', date: d(2), location: 'Kitchen cupboard' }),
+    I({ type: 'food', name: 'Chopped tomatoes', qty: 8, size: '400 g tin', ingredient: 'chopped_tomatoes', kcalPerUnit: 84, category: 'Tinned', date: d(11), location: 'Garage' }),
     I({ type: 'food', name: 'Baked beans', qty: 12, size: '415 g tin', kcalPerUnit: 330, category: 'Tinned', date: mo(14), location: 'Garage' }),
-    I({ type: 'food', name: 'Rice', qty: 10, size: '1 kg bag', kcalPerUnit: 3600, category: 'Dry goods', date: mo(18), location: 'Garage' }),
-    I({ type: 'food', name: 'Pasta', qty: 8, size: '500 g bag', kcalPerUnit: 1780, category: 'Dry goods', date: mo(16), location: 'Kitchen cupboard' }),
+    I({ type: 'food', name: 'Rice', qty: 10, size: '1 kg bag', ingredient: 'rice', kcalPerUnit: 3600, category: 'Dry goods', date: mo(18), location: 'Garage' }),
+    I({ type: 'food', name: 'Pasta', qty: 8, size: '500 g bag', ingredient: 'pasta', kcalPerUnit: 1780, category: 'Dry goods', date: mo(16), location: 'Kitchen cupboard' }),
+    I({ type: 'food', name: 'Rolled oats', qty: 3, size: '1 kg bag', ingredient: 'oats', kcalPerUnit: 3750, category: 'Dry goods', date: mo(10), location: 'Kitchen cupboard' }),
+    I({ type: 'food', name: 'Tuna chunks', qty: 12, size: '145 g tin', ingredient: 'tuna', kcalPerUnit: 160, category: 'Tinned', date: mo(30), location: 'Garage' }),
+    I({ type: 'food', name: 'Chickpeas', qty: 10, size: '400 g tin', ingredient: 'chickpeas', kcalPerUnit: 280, category: 'Tinned', date: mo(24), location: 'Garage' }),
     I({ type: 'food', name: 'Freeze-dried meals', qty: 24, size: 'pouch', kcalPerUnit: 600, category: 'Freeze-dried', date: mo(60), location: 'Loft' }),
     I({ type: 'food', name: 'Oat bars', qty: 12, size: 'bar', kcalPerUnit: 200, category: 'Snacks', date: d(38), location: 'Grab bag' }),
     I({ type: 'water', name: 'Jerrycans', qty: 4, litresEach: 20, date: d(21), location: 'Garage' }),
@@ -682,7 +757,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   const t = e.target;
-  if (t.dataset && t.dataset.field && ui.draft) ui.draft[t.dataset.field] = t.value;
+  if (t.dataset && t.dataset.field && ui.draft) { ui.draft[t.dataset.field] = t.value; if (t.dataset.field === 'ingredient') rerender(); }
   if (t.dataset && t.dataset.setting) {
     const v = Number(t.value);
     if (Number.isFinite(v) && v >= Number(t.min) && v <= Number(t.max)) { db.settings[t.dataset.setting] = v; save(); toast('Saved'); }
