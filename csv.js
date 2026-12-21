@@ -7,10 +7,12 @@
 export const COLUMNS = [
   'id', 'type', 'name', 'quantity', 'size', 'kcal_per_unit', 'category',
   'litres_each', 'kit', 'check_interval_months', 'date', 'location',
-  'barcode', 'last_checked', 'notes', 'value_each', 'ingredient', 'ingredient_amount'
+  'barcode', 'last_checked', 'notes', 'value_each', 'ingredient', 'ingredient_amount',
+  'inside', 'first_aid_kit'
 ];
 
 import { INGREDIENTS } from './meals.js';
+import { isFirstAidKit, firstAidLabel } from './firstaid.js';
 
 /** Accept an ingredient key (rice) or its name (Rice). '' if blank, null if unknown. */
 function ingredientKey(v) {
@@ -22,7 +24,7 @@ function ingredientKey(v) {
   return hit ? hit[0] : null;
 }
 
-const TYPES = ['food', 'water', 'kit', 'cash'];
+const TYPES = ['food', 'water', 'kit', 'cash', 'aid'];
 
 /* ---------- writing ---------- */
 
@@ -38,7 +40,8 @@ export function itemsToCsv(items) {
     rows.push([
       it.id, it.type, it.name, it.qty, it.size, it.kcalPerUnit, it.category,
       it.litresEach, it.kit, it.intervalMonths, it.date, it.location,
-      it.barcode, it.lastChecked, it.notes, it.valueEach, it.ingredient, it.ingredientAmount
+      it.barcode, it.lastChecked, it.notes, it.valueEach, it.ingredient, it.ingredientAmount,
+      it.inside, it.firstAid
     ].map(cell).join(','));
   }
   // BOM so Excel reads UTF-8 (e.g. "£", accents) correctly.
@@ -94,9 +97,10 @@ function isoDate(v) {
 
 /**
  * Turn CSV text into items. Returns { items, errors } — rows with errors are skipped,
- * each error naming the spreadsheet row number so the user can fix it.
+ * each error naming the spreadsheet row number so the user can fix it. `existing`
+ * lets first aid contents refer to a first aid kit already in the app.
  */
-export function csvToItems(text, newId) {
+export function csvToItems(text, newId, existing = []) {
   const rows = parseCsv(text);
   if (!rows.length) return { items: [], errors: ['The file is empty.'] };
 
@@ -106,13 +110,13 @@ export function csvToItems(text, newId) {
     return { items: [], errors: ['The first row must be the column headings, including "type" and "name". Export a file first to see the layout.'] };
   }
 
-  const items = [], errors = [];
+  const items = [], errors = [], lineOf = new Map();
   rows.slice(1).forEach((r, i) => {
     const line = i + 2;
     const get = (name) => (col(name) >= 0 ? (r[col(name)] ?? '').trim() : '');
     const type = get('type').toLowerCase();
     const problems = [];
-    if (!TYPES.includes(type)) problems.push('type must be food, water, kit or cash');
+    if (!TYPES.includes(type)) problems.push('type must be food, water, kit, cash or aid');
     if (!get('name')) problems.push('name is empty');
 
     const NUMS = { qty: 'quantity', kcalPerUnit: 'kcal_per_unit', litresEach: 'litres_each', intervalMonths: 'check_interval_months', valueEach: 'value_each', ingredientAmount: 'ingredient_amount' };
@@ -127,9 +131,12 @@ export function csvToItems(text, newId) {
     if (get('ingredient') && ingredientKey(get('ingredient')) === null) problems.push(`ingredient "${get('ingredient')}" is not in the meal plan`);
     if (lastChecked === null) problems.push('last_checked must be YYYY-MM-DD or DD/MM/YYYY');
 
+    const firstAid = { '': '', yes: 'yes', y: 'yes', true: 'yes', no: 'no', n: 'no', false: 'no' }[get('first_aid_kit').toLowerCase()];
+    if (firstAid === undefined) problems.push('first_aid_kit must be yes, no or blank');
+
     if (problems.length) { errors.push(`Row ${line}: ${problems.join('; ')}.`); return; }
 
-    items.push({
+    const item = {
       id: get('id') || newId(),
       type,
       name: get('name'),
@@ -141,14 +148,35 @@ export function csvToItems(text, newId) {
       valueEach: fields.valueEach,
       ingredient: ingredientKey(get('ingredient')),
       ingredientAmount: fields.ingredientAmount,
-      kit: get('kit'),
+      kit: type === 'aid' ? '' : get('kit'),
       intervalMonths: fields.intervalMonths,
       date,
       location: get('location'),
       barcode: get('barcode'),
       lastChecked,
-      notes: get('notes')
-    });
+      notes: get('notes'),
+      inside: type === 'aid' ? get('inside') : '',
+      firstAid: type === 'kit' ? firstAid : ''
+    };
+    items.push(item);
+    lineOf.set(item, line);
   });
-  return { items, errors };
+
+  // Contents can come before their first aid kit in the file, so link them last.
+  const link = (ref, list) => {
+    const kits = list.filter((i) => i.type === 'kit');
+    const byId = kits.find((i) => i.id === ref);
+    if (byId) return [byId];
+    const low = ref.toLowerCase();
+    return kits.filter((i) => isFirstAidKit(i) && (i.name.toLowerCase() === low || firstAidLabel(i).toLowerCase() === low));
+  };
+  const linked = items.filter((it) => {
+    if (it.type !== 'aid' || !it.inside) return true;
+    let hits = link(it.inside, items);
+    if (!hits.length) hits = link(it.inside, existing);
+    if (hits.length === 1) { it.inside = hits[0].id; return true; }
+    errors.push(`Row ${lineOf.get(it)}: ${hits.length ? `more than one first aid kit is called "${it.inside}"; use e.g. "${firstAidLabel(hits[0])}" or its id` : `first aid kit "${it.inside}" was not found`}.`);
+    return false;
+  });
+  return { items: linked, errors };
 }
