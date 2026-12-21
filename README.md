@@ -36,11 +36,27 @@ reads it back: *Merge* updates matching items and adds new ones, *Replace*
 swaps everything. Export regularly — clearing Safari website data, or iOS
 removing data for a web app you have not opened in weeks, deletes it.
 
-CSV columns: `id, type (food|water|kit|cash), name, quantity, size, kcal_per_unit,
+CSV columns: `id, type (food|water|kit|cash|aid), name, quantity, size, kcal_per_unit,
 category, litres_each, kit, check_interval_months, date, location, barcode,
-last_checked, notes, value_each, ingredient, ingredient_amount`. For cash, `value_each` is in £ (e.g. quantity
+last_checked, notes, value_each, ingredient, ingredient_amount, inside, first_aid_kit`. For cash, `value_each` is in £ (e.g. quantity
 10, value_each 20 for ten £20 notes); older files without it still import. Dates as YYYY-MM-DD or DD/MM/YYYY. Leave `id` blank for
 new rows.
+
+## First aid kits
+
+A first aid kit is an equipment item, so a grab bag or car kit checklist shows
+it as one line. Kit › **First aid kits** opens each one to list its contents
+with quantities and expiry dates, which also appear on Home and in the
+calendar. Equipment is treated as a first aid kit from its name ("First aid
+kit", "IFAK"), or by setting it on the item. In the CSV, contents have type
+`aid` and `inside` holds the first aid kit's id (or its name if unique, or
+e.g. `First aid kit (Vehicle kit)`).
+
+## Cash counts
+
+Cash is counted every 3 months from the count date you set. Tick it on the
+Cash screen, or in a kit check, to move it to the next date in that series.
+Cash with no date gets one 3 months ahead.
 
 ## Days of food (meal plan)
 
@@ -71,6 +87,7 @@ with signal (close and reopen it once more if it still shows the old one).
 | index.html, styles.css | App shell and look |
 | app.js | Screens, storage, kit checks, calendar, settings |
 | meals.js | Meal plan recipes, rotation and days-of-food maths |
+| firstaid.js | What counts as a first aid kit, and its label |
 | openfoodfacts.js | Barcode lookup, field mapping, on-device cache |
 | scanner.js | Camera scanning wrapper |
 | csv.js | CSV export / import with row-by-row validation |

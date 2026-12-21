@@ -4,11 +4,13 @@
 import { lookupBarcode, isValidBarcode } from './openfoodfacts.js';
 import { scanOnce, stopScanning, scannerAvailable, cameraErrorMessage } from './scanner.js';
 import { itemsToCsv, csvToItems } from './csv.js';
+import { isFirstAidKit, firstAidLabel } from './firstaid.js';
 import { INGREDIENTS, STAPLES, matchIngredient, recipeBatches, RECIPES, recipeById, ROTATION, ROTATION_LABEL, PLAN_HOUSEHOLD, planDays, needsFor, amountFromSize, fmtAmount } from './meals.js';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const STORE_KEY = 'pst-data-v1';
 const DEFAULT_KITS = ['Grab bag', 'Vehicle kit', 'Home power & light', 'Comms', 'First aid'];
+const CASH_COUNT_MONTHS = 3; // cash is always counted every 3 months
 const FOOD_CATEGORIES = ['Tinned', 'Dry goods', 'Freeze-dried', 'Snacks', 'Drinks', 'Other'];
 const DEFAULT_SETTINGS = { household: 4, targetDays: 30, kcalPerPerson: 2000, litresPerDay: 3, cashTarget: 0 };
 
@@ -69,11 +71,11 @@ const fmtNum = (n) => Math.round(n).toLocaleString('en-GB');
 const fmtGBP = (n) => '£' + (Number(n) || 0).toLocaleString('en-GB', { minimumFractionDigits: Number(n) % 1 ? 2 : 0, maximumFractionDigits: 2 });
 const num = (v) => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
 
-const DATE_WORD = { food: 'Exp', water: 'Rotate', kit: 'Check', cash: 'Count' };
+const DATE_WORD = { food: 'Exp', water: 'Rotate', kit: 'Check', cash: 'Count', aid: 'Exp' };
 function dateChip(it) {
   if (!it.date) return '<span class="chip none">No date</span>';
   const n = daysUntil(it.date);
-  const word = n < 0 ? (it.type === 'food' ? 'Expired' : 'Overdue') : DATE_WORD[it.type];
+  const word = n < 0 ? (it.type === 'food' || it.type === 'aid' ? 'Expired' : 'Overdue') : DATE_WORD[it.type];
   const d = parseISO(it.date);
   const label = n < 0 ? `${word} ${d.getDate()} ${MON[d.getMonth()]}` : `${word} ${d.getDate()} ${MON[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? ' ' + String(d.getFullYear()).slice(2) : ''}`;
   return `<span class="chip ${tone(it.date)}">${esc(label)}</span>`;
@@ -120,8 +122,46 @@ function mealStock() {
 const ingName = (k) => (INGREDIENTS[k] ? INGREDIENTS[k].name : k);
 const cashValue = (i) => (num(i.qty) ?? 1) * (num(i.valueEach) || 0);
 const cashTotal = (items = byType('cash')) => items.reduce((a, i) => a + cashValue(i), 0);
-const EVENT_TYPE = { food: 'expiry', water: 'service', kit: 'check', cash: 'check' };
-const EVENT_LABEL = { expiry: 'Food expiry', service: 'Water rotation', check: 'Kit check / test' };
+/** First date in the 3-monthly series from `from` that is after `after`. */
+function nextCashCount(from, after) {
+  let n = 0, d = from;
+  while (d <= after) d = addMonths(from, CASH_COUNT_MONTHS * ++n);
+  return d;
+}
+/**
+ * Record a cash count today and move to the next date in the series. A date
+ * more than a month off is left alone, so extra counts during monthly kit
+ * checks don't keep pushing it back.
+ */
+function markCounted(i) {
+  const t = todayISO();
+  i.lastChecked = t;
+  i.date = nextCashCount(i.date || t, addMonths(t, 1));
+}
+/** Cash saved or imported without a count date gets one 3 months on. */
+function ensureCashDates() {
+  let changed = false;
+  byType('cash').forEach((i) => { if (!i.date) { i.date = nextCashCount(i.lastChecked || todayISO(), todayISO()); changed = true; } });
+  if (changed) save();
+}
+
+const firstAidKits = () => db.items.filter((i) => isFirstAidKit(i) || (i.type === 'kit' && aidIn(i.id).length))
+  .sort((a, b) => firstAidLabel(a).localeCompare(firstAidLabel(b)));
+const aidIn = (id) => db.items.filter((i) => i.type === 'aid' && i.inside === id);
+/** Contents whose first aid kit no longer exists, e.g. after an import. */
+const looseAid = () => { const ids = new Set(db.items.filter((i) => i.type === 'kit').map((i) => i.id)); return byType('aid').filter((i) => !ids.has(i.inside)); };
+const aidParentLabel = (i) => { const k = db.items.find((x) => x.id === i.inside); return k ? firstAidLabel(k) : 'Not in a first aid kit'; };
+const byExpiry = (a, b) => (a.date || '9').localeCompare(b.date || '9') || a.name.localeCompare(b.name);
+const expiredIn = (id) => aidIn(id).filter((i) => i.date && i.date < todayISO()).length;
+function aidSummary(items) {
+  if (!items.length) return 'No contents listed yet';
+  const expired = items.filter((i) => i.date && i.date < todayISO()).length;
+  const next = items.filter((i) => i.date && i.date >= todayISO()).sort(byExpiry)[0];
+  return [`${items.length} item${items.length === 1 ? '' : 's'}`, expired ? `${expired} expired` : '', next ? `next expiry ${fmtDate(next.date)}` : ''].filter(Boolean).join(' · ');
+}
+
+const EVENT_TYPE = { food: 'expiry', water: 'service', kit: 'check', cash: 'check', aid: 'expiry' };
+const EVENT_LABEL = { food: 'Food expiry', water: 'Water rotation', kit: 'Kit check / test', cash: 'Cash count', aid: 'First aid expiry' };
 function events() {
   return db.items.filter((i) => i.date).map((i) => ({ item: i, date: i.date, type: EVENT_TYPE[i.type] }))
     .sort((a, b) => a.date.localeCompare(b.date));
@@ -135,7 +175,7 @@ function kitNames() {
 }
 const bar = (days, colour) => `<div class="bar"><div style="width:${Math.max(2, Math.min(100, Math.round(days / db.settings.targetDays * 100)))}%;background:${colour}"></div></div>`;
 const shortBy = (d) => d >= db.settings.targetDays ? 'Target met' : `${Math.ceil(db.settings.targetDays - d)} days short`;
-const itemSub = (i) => [i.type === 'cash' ? `${fmtGBP(cashValue(i))}${(num(i.qty) ?? 1) !== 1 ? ` (${i.qty} × ${fmtGBP(i.valueEach)})` : ''}` : i.type === 'water' && i.litresEach ? `${i.qty ?? 1} × ${i.litresEach} L` : `${i.qty ?? 1}${i.size ? ' × ' + i.size : ''}`, i.kit || i.location].filter(Boolean).join(' · ');
+const itemSub = (i) => [i.type === 'cash' ? `${fmtGBP(cashValue(i))}${(num(i.qty) ?? 1) !== 1 ? ` (${i.qty} × ${fmtGBP(i.valueEach)})` : ''}` : i.type === 'water' && i.litresEach ? `${i.qty ?? 1} × ${i.litresEach} L` : `${i.qty ?? 1}${i.size ? ' × ' + i.size : ''}`, i.type === 'aid' ? aidParentLabel(i) : i.kit || i.location].filter(Boolean).join(' · ');
 
 /* ================= UI state ================= */
 
@@ -192,7 +232,7 @@ function viewHome() {
   ${overdue.length ? `<a class="alert warn" href="#/calendar">${ICON.warn}<span class="stack" style="gap:2px;flex:1"><span class="head">${overdue.length} overdue or expired</span><span class="small">${esc(overdue[0].item.name)} · ${esc(fmtDate(overdue[0].date))}${overdue.length > 1 ? ` and ${overdue.length - 1} more` : ''}</span></span>${ICON.chev}</a>` : ''}
   <div class="grid2">
     ${nextCard(nextExp, 'Next expiry', nextExp && nextExp.type === 'service' ? 'service' : 'expiry', 'var(--amber)', nextExp ? `#/edit/${nextExp.item.id}` : '#/calendar')}
-    ${nextCard(nextChk, 'Next check', 'check', 'var(--sand)', nextChk ? `#/kit/${encodeURIComponent(nextChk.item.kit || 'Other')}` : '#/kit')}
+    ${nextCard(nextChk, 'Next check', 'check', 'var(--sand)', nextChk ? (nextChk.item.type === 'cash' ? '#/cash' : `#/kit/${encodeURIComponent(nextChk.item.kit || 'Other')}`) : '#/kit')}
   </div>
   <div class="grid2">
     <a class="card" href="#/food" style="gap:2px;padding:12px"><span class="stat" style="font-size:17px;line-height:1.3">${sup.foodLimiter ? esc(ingName(sup.foodLimiter).replace(/ \(.*\)$/, '')) : 'None'}</span><span class="tiny muted">food runs out first</span></a>
@@ -210,7 +250,7 @@ function eventRow(e) {
   const d = parseISO(e.date);
   return `<a class="list-row" href="#/edit/${e.item.id}">
     <span class="datebox"><span>${DOW[d.getDay()]}</span><span>${d.getDate()}</span></span>
-    <span class="main"><span class="title">${esc(e.item.name)}</span><span class="sub">${e.item.type === 'cash' ? 'Cash count' : EVENT_LABEL[e.type]}${e.item.location || e.item.kit ? ' · ' + esc(e.item.type === 'kit' ? e.item.kit : e.item.location) : ''}</span></span>
+    <span class="main"><span class="title">${esc(e.item.name)}</span><span class="sub">${esc([EVENT_LABEL[e.item.type], e.item.type === 'aid' ? aidParentLabel(e.item) : e.item.type === 'kit' ? e.item.kit : e.item.location || e.item.kit].filter(Boolean).join(' · '))}</span></span>
     <span class="mark ${e.type}"></span></a>`;
 }
 
@@ -279,6 +319,7 @@ function viewKit() {
   const groups = {};
   packedItems().forEach((i) => (groups[kitOf(i)] ||= []).push(i));
   const kits = Object.keys(groups).sort();
+  const aidKits = firstAidKits();
   const intervals = kit.filter((i) => i.intervalMonths).sort((a, b) => (a.date || '9').localeCompare(b.date || '9'));
   return `${header('Kit', `${kits.length} kit${kits.length === 1 ? '' : 's'} · ${kit.length} item${kit.length === 1 ? '' : 's'}`, addBtn('kit'))}
   <div class="grid3">
@@ -287,6 +328,7 @@ function viewKit() {
     <div class="card" style="padding:12px;gap:4px"><span class="stat" style="color:var(--green)">${ok}</span><span class="tiny muted">In date</span></div>
   </div>
   <a class="list-row" href="#/cash"><span class="main"><span class="title">Cash</span><span class="sub">${fmtGBP(cashTotal())} in ${byType('cash').length} place${byType('cash').length === 1 ? '' : 's'}</span></span>${ICON.chev}</a>
+  <a class="list-row" href="#/firstaid"><span class="main"><span class="title">First aid kits</span><span class="sub">${esc(aidKits.length ? `${aidKits.length} kit${aidKits.length === 1 ? '' : 's'} · ${aidSummary(byType('aid'))}` : 'Contents and expiry dates')}</span></span>${ICON.chev}</a>
   <div class="stack"><h2>Kits</h2>
   ${kits.length ? kits.map((k) => {
     const items = groups[k];
@@ -311,16 +353,40 @@ function viewKitDetail(name) {
   ${items.length ? `<div class="card">
     <div class="between"><strong style="font-size:14px">Kit check</strong><span class="big" style="font-size:20px;color:var(--sand)">${done} / ${items.length}</span></div>
     <div class="bar"><div style="width:${Math.round(done / items.length * 100)}%;background:var(--green)"></div></div>
-    <div class="tiny muted">Tick each item once it is present, in date and working. Completing the check sets each ticked equipment item's next check from its interval. Food and water keep their own expiry dates.</div>
+    <div class="tiny muted">Tick each item once it is present, in date and working. Completing the check sets each ticked equipment item's next check from its interval, and moves cash to its next 3-monthly count. Food and water keep their own expiry dates.</div>
   </div>
   <div class="stack">${items.map((i) => `<div class="check-wrap"><button class="list-row check-row" data-action="toggle-check" data-id="${i.id}" aria-pressed="${ui.checks.has(i.id)}">
       <span class="box">${ui.checks.has(i.id) ? ICON.tick : ''}</span>
-      <span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([i.type === 'food' ? 'Food' : i.type === 'water' ? 'Water' : i.type === 'cash' ? 'Cash ' + fmtGBP(cashValue(i)) : '', i.notes, i.type === 'kit' && i.intervalMonths ? `every ${i.intervalMonths} mo` : ''].filter(Boolean).join(' · ') || itemSub(i))}</span></span>
+      <span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([i.type === 'food' ? 'Food' : i.type === 'water' ? 'Water' : i.type === 'cash' ? 'Cash ' + fmtGBP(cashValue(i)) : expiredIn(i.id) ? `${expiredIn(i.id)} expired inside` : '', i.notes, i.type === 'kit' && i.intervalMonths ? `every ${i.intervalMonths} mo` : ''].filter(Boolean).join(' · ') || itemSub(i))}</span></span>
       ${dateChip(i)}</button>
       <a class="icon-btn edit-btn" href="#/edit/${i.id}" aria-label="Edit ${esc(i.name)}">${ICON.edit}</a></div>`).join('')}</div>
   <button class="btn ${done ? 'btn-primary' : 'btn-secondary'} btn-block" data-action="complete-check" data-kit="${esc(name)}" ${done ? '' : 'disabled'}>${done === items.length ? 'Complete kit check' : done ? `Save check (${done} of ${items.length} ticked)` : 'Tick items to check them off'}</button>`
   : '<div class="empty">No items in this kit.</div>'}
   <div class="grid2"><a class="btn btn-secondary" href="#/add/kit/${encodeURIComponent(name)}">Add equipment</a><a class="btn btn-secondary" href="#/add/food/${encodeURIComponent(name)}">Add food</a><a class="btn btn-secondary" href="#/add/water/${encodeURIComponent(name)}">Add water</a><a class="btn btn-secondary" href="#/add/cash/${encodeURIComponent(name)}">Add cash</a></div>`;
+}
+
+function viewFirstAid() {
+  const kits = firstAidKits(), loose = looseAid();
+  const dated = byType('aid').filter((i) => i.date).sort(byExpiry);
+  return `<a class="link-btn" href="#/kit" style="align-self:flex-start">${ICON.back} Kit</a>
+  ${header('First aid kits', esc(aidSummary(byType('aid'))), `<a class="icon-btn" href="#/add/firstaid" aria-label="Add first aid kit">${ICON.plus}</a>`)}
+  <div class="stack">${kits.length ? kits.map((k) => `<a class="list-row" href="#/firstaid/${esc(encodeURIComponent(k.id))}"><span class="main"><span class="title">${esc(firstAidLabel(k))}</span><span class="sub">${esc(aidSummary(aidIn(k.id)))}</span></span>${ICON.chev}</a>`).join('')
+    : '<div class="empty">No first aid kits yet. Add one and choose the grab bag or car kit it lives in. It shows there as a single line, and its contents are listed here.</div><a class="btn btn-secondary" href="#/add/firstaid">Add first aid kit</a>'}</div>
+  ${loose.length ? `<div class="stack"><h2>Not in a first aid kit (${loose.length})</h2><div class="tiny muted">Tap an item to choose the first aid kit it belongs in.</div>${loose.sort(byExpiry).map(itemRow).join('')}</div>` : ''}
+  ${dated.length ? `<div class="stack"><h2>Expires first</h2>${dated.slice(0, 5).map(itemRow).join('')}</div>` : ''}`;
+}
+
+function viewFirstAidKit(id) {
+  const k = firstAidKits().find((i) => i.id === id);
+  if (!k) return viewFirstAid();
+  const items = aidIn(id).sort(byExpiry);
+  const add = `#/add/aid/${esc(encodeURIComponent(id))}`;
+  return `<a class="link-btn" href="#/firstaid" style="align-self:flex-start">${ICON.back} First aid kits</a>
+  ${header(esc(k.name), esc([k.kit, k.location].filter(Boolean).join(' · ')), `<a class="icon-btn" href="#/edit/${esc(encodeURIComponent(id))}" aria-label="Edit ${esc(k.name)}">${ICON.edit}</a><a class="icon-btn" href="${add}" aria-label="Add contents">${ICON.plus}</a>`)}
+  <div class="small muted">${esc(aidSummary(items))}${k.lastChecked ? ` · last checked ${esc(fmtDate(k.lastChecked))}` : ''}</div>
+  <div class="stack"><div class="between"><h2>Contents</h2><span class="tiny muted">Earliest expiry first</span></div>
+  ${items.length ? items.map((i) => `<a class="list-row" href="#/edit/${esc(encodeURIComponent(i.id))}"><span class="main"><span class="title">${esc(i.name)}</span><span class="sub">${esc([`${i.qty ?? 1}${i.size ? ' × ' + i.size : ''}`, i.notes].filter(Boolean).join(' · '))}</span></span>${dateChip(i)}</a>`).join('') : '<div class="empty">Nothing listed yet.</div>'}</div>
+  <a class="btn btn-primary btn-block" href="${add}">Add contents</a>`;
 }
 
 function viewCash() {
@@ -342,7 +408,7 @@ function viewCash() {
   </div>
   ${table('By kit', group('kit'))}
   ${table('By location', group('location'))}
-  <div class="stack"><h2>All cash (${cash.length})</h2>${cash.length ? [...cash].sort((a, b) => cashValue(b) - cashValue(a)).map(itemRow).join('') : `<a class="btn btn-secondary" href="#/add/cash">Add cash</a>`}</div>`;
+  <div class="stack"><h2>All cash (${cash.length})</h2>${cash.length ? '<div class="tiny muted">Counted every 3 months. Tap the tick once you have counted it.</div>' + [...cash].sort((a, b) => cashValue(b) - cashValue(a)).map((i) => `<div class="check-wrap">${itemRow(i)}<button class="icon-btn edit-btn" data-action="cash-counted" data-id="${esc(i.id)}" aria-label="Mark ${esc(i.name)} as counted today">${ICON.tick}</button></div>`).join('') : `<a class="btn btn-secondary" href="#/add/cash">Add cash</a>`}</div>`;
 }
 
 function viewCalendar() {
@@ -383,7 +449,7 @@ function viewCalendar() {
 /* ---------- add / edit ---------- */
 
 function blankDraft(type = 'food', kit = '') {
-  return { id: null, type, name: '', qty: '1', size: '', kcalPerUnit: '', category: '', litresEach: '', valueEach: '', ingredient: '', ingredientAmount: '', kit, intervalMonths: '', date: '', location: '', barcode: '', notes: '', lastChecked: '' };
+  return { id: null, type, name: '', qty: '1', size: '', kcalPerUnit: '', category: '', litresEach: '', valueEach: '', ingredient: '', ingredientAmount: '', kit, intervalMonths: '', date: '', location: '', barcode: '', notes: '', lastChecked: '', inside: '', firstAid: '' };
 }
 
 function field(key, label, attrs = '', type = 'text') {
@@ -421,15 +487,19 @@ function viewForm() {
     ${L.status === 'found' ? `<div class="alert good">${ICON.ok}<div class="stack" style="gap:3px"><span class="head">Found on Open Food Facts${L.source === 'cache' ? ' (saved copy)' : ''}</span><span class="tiny">${esc(L.summary)}</span><span class="tiny muted">Check the details, then add the expiry date from the pack. Data from <a href="https://world.openfoodfacts.org/" target="_blank" rel="noopener">Open Food Facts</a>, ODbL.</span></div></div>` : ''}
     ${L.status === 'missing' ? `<div class="alert warn">${ICON.info}<div class="stack" style="gap:3px"><span class="head">${esc(L.head)}</span><span class="tiny">${esc(L.msg)}</span></div></div>` : ''}`;
 
-  const food = d.type === 'food', water = d.type === 'water', kit = d.type === 'kit', cash = d.type === 'cash';
+  const food = d.type === 'food', water = d.type === 'water', kit = d.type === 'kit', cash = d.type === 'cash', aid = d.type === 'aid';
+  const aidKits = firstAidKits().filter((k) => k.id !== d.id);
+  const isAidKit = kit && (isFirstAidKit(d) || (editing && aidIn(d.id).length > 0));
+  const insideField = (none) => `<div class="field"><label for="f-inside">Inside first aid kit</label><select id="f-inside" data-field="inside"><option value="">${none}</option>${aidKits.map((k) => `<option value="${esc(k.id)}" ${d.inside === k.id ? 'selected' : ''}>${esc(firstAidLabel(k))}</option>`).join('')}</select></div>`;
   return `<div class="row" style="justify-content:space-between">
-    <a class="link-btn" href="${esc(ui.returnTo || '#/home')}">Cancel</a><h2>${editing ? 'Edit item' : 'Add item'}</h2><span style="width:56px"></span></div>
-  ${editing ? '' : typeSeg}
+    <a class="link-btn" href="${esc(ui.returnTo || '#/home')}">Cancel</a><h2>${editing ? 'Edit' : 'Add'} ${aid ? 'contents' : !editing && d.firstAid === 'yes' ? 'first aid kit' : 'item'}</h2><span style="width:56px"></span></div>
+  ${editing || aid || d.firstAid === 'yes' ? '' : typeSeg}
+  ${editing && isAidKit ? `<a class="list-row" href="#/firstaid/${esc(encodeURIComponent(d.id))}"><span class="main"><span class="title">Contents</span><span class="sub">${esc(aidSummary(aidIn(d.id)))}</span></span>${ICON.chev}</a>` : ''}
   ${lookupBlock}
-  ${field('name', 'Name', `required placeholder="${food ? 'e.g. Chopped tomatoes' : water ? 'e.g. Jerrycan' : cash ? 'e.g. £20 notes' : 'e.g. Head torch'}"`)}
+  ${field('name', 'Name', `required placeholder="${food ? 'e.g. Chopped tomatoes' : water ? 'e.g. Jerrycan' : cash ? 'e.g. £20 notes' : aid ? 'e.g. Sterile dressing' : 'e.g. Head torch'}"`)}
   <div class="grid2">
     ${field('qty', 'Quantity', 'inputmode="decimal" min="0" step="any"', 'number')}
-    ${cash ? field('valueEach', 'Value each (£)', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : water ? field('litresEach', 'Litres each', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : field('size', food ? 'Pack size' : 'Details', `placeholder="${food ? '400 g tin' : 'AAA batteries'}"`)}
+    ${cash ? field('valueEach', 'Value each (£)', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : water ? field('litresEach', 'Litres each', 'inputmode="decimal" min="0" step="any" placeholder="20"', 'number') : field('size', food ? 'Pack size' : 'Details', `placeholder="${food ? '400 g tin' : aid ? 'Medium, 12 × 12 cm' : 'AAA batteries'}"`)}
   </div>
   ${food ? ingredientFields() : ''}
   ${food ? `<div class="grid2">${field('kcalPerUnit', 'kcal per item', 'inputmode="decimal" min="0" step="any" placeholder="350"', 'number')}${field('category', 'Category', 'list="dl-cat" placeholder="Tinned"')}</div>${datalist('dl-cat', FOOD_CATEGORIES)}` : ''}
@@ -437,14 +507,19 @@ function viewForm() {
     <div class="field"><label for="f-interval">Check / service</label><select id="f-interval" data-field="intervalMonths">
       ${[['', 'No interval'], ['1', 'Monthly'], ['3', 'Every 3 months'], ['6', 'Every 6 months'], ['12', 'Yearly']].map(([v, l]) => `<option value="${v}" ${String(d.intervalMonths ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}
     </select></div></div>${datalist('dl-kit', kitNames())}` : ''}
-  ${kit ? '' : `${field('kit', 'Packed in a kit (optional)', 'list="dl-kit" placeholder="e.g. Grab bag"')}${datalist('dl-kit', kitNames())}`}
+  ${kit ? `<div class="field"><label for="f-firstAid">First aid kit with its own contents list</label><select id="f-firstAid" data-field="firstAid">
+      ${[['', 'Automatic, from the name'], ['yes', 'Yes'], ['no', 'No']].map(([v, l]) => `<option value="${v}" ${(d.firstAid || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
+  ${kit && !isAidKit && aidKits.length ? `${insideField('No, keep it as kit')}<div class="tiny muted" style="margin-top:-6px">Choosing one moves this item into that first aid kit's contents, and its date becomes the expiry date.</div>` : ''}
+  ${aid ? insideField('Choose…') : ''}
+  ${kit || aid ? '' : `${field('kit', 'Packed in a kit (optional)', 'list="dl-kit" placeholder="e.g. Grab bag"')}${datalist('dl-kit', kitNames())}`}
   <div class="grid2">
-    ${field('date', food ? 'Expiry date' : water ? 'Rotate by' : cash ? 'Next count (optional)' : 'Next check', '', 'date')}
-    ${field('location', 'Location', 'list="dl-loc" placeholder="Garage"')}
-  </div>${datalist('dl-loc', locations.length ? locations : ['Kitchen cupboard', 'Garage', 'Loft', 'Hallway cupboard', 'Vehicle'])}
+    ${field('date', food || aid ? 'Expiry date' : water ? 'Rotate by' : cash ? 'Count date' : 'Next check', '', 'date')}
+    ${aid ? '<span></span>' : field('location', 'Location', 'list="dl-loc" placeholder="Garage"')}
+  </div>${cash ? '<div class="tiny muted" style="margin-top:-6px">Repeats every 3 months from this date. A past date moves on to the next one due. Leave blank to start 3 months from today.</div>' : ''}${datalist('dl-loc', locations.length ? locations : ['Kitchen cupboard', 'Garage', 'Loft', 'Hallway cupboard', 'Vehicle'])}
   ${cash && num(d.valueEach) ? `<div class="small muted">Total ${fmtGBP((num(d.qty) ?? 1) * num(d.valueEach))}</div>` : ''}
   <div class="field"><label for="f-notes">Notes</label><textarea id="f-notes" data-field="notes" placeholder="Optional">${esc(d.notes)}</textarea></div>
   <button class="btn btn-primary btn-block" data-action="save">${editing ? 'Save changes' : 'Save item'}</button>
+  ${aid && !editing ? '<button class="btn btn-secondary btn-block" data-action="save-another">Save and add another</button>' : ''}
   ${editing ? '<button class="btn btn-danger btn-block" data-action="delete">Delete item</button>' : ''}`;
 }
 
@@ -507,7 +582,7 @@ function viewSettings() {
       ${P.items.length ? `<button class="btn btn-primary btn-block" data-action="import-merge">${db.items.length ? 'Merge · update matching items, add the rest' : 'Import'}</button>
       ${db.items.length ? `<button class="btn btn-danger btn-block" data-action="import-replace">Replace all ${db.items.length} current items</button>` : ''}` : ''}
       <button class="btn btn-secondary btn-block" data-action="import-cancel">Cancel</button></div>` : ''}
-    <p class="tiny muted" style="margin:0">Columns: type (food, water, kit or cash), name, quantity, size, kcal_per_unit, category, litres_each, kit, check_interval_months, date (YYYY-MM-DD or DD/MM/YYYY), location, barcode, last_checked, notes, value_each (£, for cash), ingredient (meal-plan ingredient), ingredient_amount (per item, in g, ml or count). Leave id blank for new rows.</p>
+    <p class="tiny muted" style="margin:0">Columns: type (food, water, kit, cash or aid), name, quantity, size, kcal_per_unit, category, litres_each, kit, check_interval_months, date (YYYY-MM-DD or DD/MM/YYYY), location, barcode, last_checked, notes, value_each (£, for cash), ingredient (meal-plan ingredient), ingredient_amount (per item, in g, ml or count), inside (for aid: the first aid kit's id, or its name if only one has it), first_aid_kit (yes or no, blank to go by the name). Leave id blank for new rows.</p>
   </div>
 
   <div class="card"><h2>Data</h2>
@@ -537,10 +612,12 @@ function route() {
     case 'food': html = viewFood(a); break;
     case 'kit': html = a ? viewKitDetail(a) : viewKit(); if (!a) ui.checks.clear(); break;
     case 'calendar': html = viewCalendar(); break;
+    case 'firstaid': html = a ? viewFirstAidKit(a) : viewFirstAid(); tab = 'kit'; break;
     case 'cash': html = viewCash(); tab = 'kit'; break;
     case 'add':
       if (!ui.draft || ui.draft.id || ui.draftRoute !== location.hash) {
-        ui.draft = blankDraft(a || 'food', b || ''); ui.lookup = { status: 'idle' }; ui.filled = new Set(); ui.draftRoute = location.hash;
+        ui.draft = a === 'firstaid' ? { ...blankDraft('kit'), name: 'First aid kit', firstAid: 'yes' }
+          : a === 'aid' ? { ...blankDraft('aid'), inside: b || '' } : blankDraft(a || 'food', b || ''); ui.lookup = { status: 'idle' }; ui.filled = new Set(); ui.draftRoute = location.hash;
       }
       html = viewForm(); hideTabs = true; tab = null; break;
     case 'edit': {
@@ -644,11 +721,22 @@ async function startScan() {
   }
 }
 
-function saveDraft() {
+function saveDraft(another = false) {
   const d = ui.draft;
   if (!String(d.name).trim()) { toast('Give the item a name'); document.getElementById('f-name')?.focus(); return; }
+  if (d.type === 'aid' && !d.inside) { toast('Choose a first aid kit'); document.getElementById('f-inside')?.focus(); return; }
+  const idx = db.items.findIndex((i) => i.id === d.id);
+  // Equipment moved into a first aid kit becomes part of its contents.
+  const isKitWithContents = isFirstAidKit(d) || (d.id && aidIn(d.id).length > 0);
+  const type = d.type === 'kit' && d.inside && !isKitWithContents ? 'aid' : d.type;
+  let date = d.date || '';
+  if (type === 'cash') {
+    if (!date) date = addMonths(todayISO(), CASH_COUNT_MONTHS);
+    // Only a newly typed past date rolls on; an overdue count stays overdue until it is counted.
+    else if (date < todayISO() && (idx < 0 || db.items[idx].date !== date)) date = nextCashCount(date, todayISO());
+  }
   const item = {
-    id: d.id || newId(), type: d.type, name: String(d.name).trim(),
+    id: d.id || newId(), type, name: String(d.name).trim(),
     qty: num(d.qty) ?? 1, size: String(d.size || '').trim(),
     kcalPerUnit: d.type === 'food' ? num(d.kcalPerUnit) : null,
     category: d.type === 'food' ? String(d.category || '').trim() : '',
@@ -656,15 +744,20 @@ function saveDraft() {
     valueEach: d.type === 'cash' ? num(d.valueEach) : null,
     ingredient: d.type === 'food' && (INGREDIENTS[d.ingredient] || d.ingredient === 'none') ? d.ingredient : '',
     ingredientAmount: d.type === 'food' ? num(d.ingredientAmount) : null,
-    kit: d.type === 'kit' ? (String(d.kit || '').trim() || 'Other') : String(d.kit || '').trim(),
-    intervalMonths: d.type === 'kit' ? num(d.intervalMonths) : null,
-    date: d.date || '', location: String(d.location || '').trim(),
+    kit: type === 'aid' ? '' : type === 'kit' ? (String(d.kit || '').trim() || 'Other') : String(d.kit || '').trim(),
+    intervalMonths: type === 'kit' ? num(d.intervalMonths) : null,
+    date, location: type === 'aid' ? '' : String(d.location || '').trim(),
+    inside: type === 'aid' ? d.inside : '', firstAid: type === 'kit' ? d.firstAid || '' : '',
     barcode: String(d.barcode || '').trim(), lastChecked: d.lastChecked || '',
     notes: String(d.notes || '').trim()
   };
-  const idx = db.items.findIndex((i) => i.id === item.id);
   if (idx >= 0) db.items[idx] = item; else db.items.push(item);
   save();
+  if (another) {
+    ui.draft = { ...blankDraft('aid'), inside: item.inside };
+    toast(`${item.name} added`); rerender(); window.scrollTo(0, 0); document.getElementById('f-name')?.focus();
+    return;
+  }
   const back = ui.returnTo && !ui.returnTo.startsWith('#/add') && !ui.returnTo.startsWith('#/edit') ? ui.returnTo : '#/home';
   ui.draft = null;
   toast(idx >= 0 ? 'Changes saved' : 'Item added');
@@ -691,7 +784,8 @@ async function exportCsv() {
 
 function sampleItems() {
   const t = todayISO(), d = (n) => addDays(t, n), mo = (n) => addMonths(t, n);
-  const I = (o) => ({ id: newId(), qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, valueEach: null, ingredient: '', ingredientAmount: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', ...o });
+  const I = (o) => ({ id: newId(), qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, valueEach: null, ingredient: '', ingredientAmount: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', inside: '', firstAid: '', ...o });
+  const aidKit = I({ type: 'kit', name: 'First aid pouch', kit: 'Grab bag', intervalMonths: 6, date: mo(2) });
   return [
     I({ type: 'food', name: 'UHT milk', qty: 6, size: '1 L', kcalPerUnit: 460, category: 'Drinks', date: d(2), location: 'Kitchen cupboard' }),
     I({ type: 'food', name: 'Chopped tomatoes', qty: 8, size: '400 g tin', kcalPerUnit: 84, category: 'Tinned', date: d(11), location: 'Garage' }),
@@ -707,7 +801,10 @@ function sampleItems() {
     I({ type: 'water', name: 'Bottled water', qty: 24, litresEach: 1.5, date: mo(8), location: 'Loft' }),
     I({ type: 'kit', name: 'Head torches', qty: 4, kit: 'Grab bag', intervalMonths: 3, date: d(-5), notes: 'Battery test' }),
     I({ type: 'kit', name: 'Power bank', kit: 'Grab bag', intervalMonths: 1, date: d(5), notes: 'Charge to full' }),
-    I({ type: 'kit', name: 'First aid pouch', kit: 'Grab bag', intervalMonths: 6, date: mo(2) }),
+    aidKit,
+    I({ type: 'aid', name: 'Sterile dressing', qty: 4, size: 'medium', inside: aidKit.id, date: mo(20) }),
+    I({ type: 'aid', name: 'Antiseptic wipes', qty: 10, inside: aidKit.id, date: d(-12) }),
+    I({ type: 'aid', name: 'Triangular bandage', qty: 2, inside: aidKit.id }),
     I({ type: 'kit', name: 'Foil blankets', qty: 4, kit: 'Grab bag', date: '' }),
     I({ type: 'kit', name: 'Generator run test', kit: 'Home power & light', intervalMonths: 1, date: d(8), notes: '30 minute run' }),
     I({ type: 'kit', name: 'Handheld radios', qty: 2, kit: 'Comms', intervalMonths: 1, date: d(14), notes: 'Charge and test' }),
@@ -729,13 +826,21 @@ document.addEventListener('click', async (e) => {
     case 'scan-cancel': stopScanning(true); document.getElementById('scanner').hidden = true; break;
     case 'lookup': doLookup(ui.draft.barcode); break;
     case 'save': saveDraft(); break;
-    case 'delete':
-      if (confirm(`Delete "${ui.draft.name}"?`)) { db.items = db.items.filter((i) => i.id !== ui.draft.id); save(); ui.draft = null; toast('Item deleted'); location.hash = ui.returnTo || '#/home'; }
+    case 'save-another': saveDraft(true); break;
+    case 'delete': {
+      const id = ui.draft.id, inside = aidIn(id).length;
+      if (confirm(`Delete "${ui.draft.name}"${inside ? ` and the ${inside} item${inside === 1 ? '' : 's'} listed inside it` : ''}?`)) { db.items = db.items.filter((i) => i.id !== id && !(i.type === 'aid' && i.inside === id)); save(); ui.draft = null; toast('Item deleted'); location.hash = ui.returnTo || '#/home'; }
       break;
+    }
+    case 'cash-counted': {
+      const i = db.items.find((x) => x.id === el.dataset.id);
+      if (i) { markCounted(i); save(); toast(`Counted. Next count ${fmtDate(i.date)}`); rerender(); }
+      break;
+    }
     case 'toggle-check': { const id = el.dataset.id; ui.checks.has(id) ? ui.checks.delete(id) : ui.checks.add(id); rerender(); break; }
     case 'complete-check': {
       const t = todayISO(); let n = 0;
-      db.items.forEach((i) => { if (ui.checks.has(i.id)) { i.lastChecked = t; if (i.type === 'kit' && i.intervalMonths) i.date = addMonths(t, i.intervalMonths); n++; } });
+      db.items.forEach((i) => { if (ui.checks.has(i.id)) { i.lastChecked = t; if (i.type === 'cash') markCounted(i); if (i.type === 'kit' && i.intervalMonths) i.date = addMonths(t, i.intervalMonths); n++; } });
       save(); ui.checks.clear(); toast(`${n} item${n === 1 ? '' : 's'} checked`); rerender(); break;
     }
     case 'cal-day': ui.calSel = el.dataset.date; rerender(); break;
@@ -745,11 +850,11 @@ document.addEventListener('click', async (e) => {
     case 'import-merge': {
       const P = ui.pendingImport; let added = 0, updated = 0;
       P.items.forEach((it) => { const i = db.items.findIndex((x) => x.id === it.id); if (i >= 0) { db.items[i] = it; updated++; } else { db.items.push(it); added++; } });
-      save(); ui.pendingImport = null; toast(`${added} added, ${updated} updated`); rerender(); break;
+      save(); ensureCashDates(); ui.pendingImport = null; toast(`${added} added, ${updated} updated`); rerender(); break;
     }
     case 'import-replace':
       if (confirm(`Replace all ${db.items.length} items with the ${ui.pendingImport.items.length} in the file? Export a backup first if unsure.`)) {
-        db.items = ui.pendingImport.items; save(); ui.pendingImport = null; toast('Items replaced'); rerender();
+        db.items = ui.pendingImport.items; save(); ensureCashDates(); ui.pendingImport = null; toast('Items replaced'); rerender();
       }
       break;
     case 'import-cancel': ui.pendingImport = null; rerender(); break;
@@ -780,7 +885,7 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'import-file' && t.files && t.files[0]) {
     const file = t.files[0];
     const text = await file.text();
-    const { items, errors } = csvToItems(text, newId);
+    const { items, errors } = csvToItems(text, newId, db.items);
     ui.pendingImport = { items, errors, fileName: file.name };
     t.value = '';
     rerender();
@@ -795,5 +900,6 @@ document.addEventListener('keydown', (e) => {
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
+ensureCashDates();
 lastRoute = (location.hash || '#/home').split('/')[1];
 route();
