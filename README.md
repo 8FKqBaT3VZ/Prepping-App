@@ -38,7 +38,8 @@ removing data for a web app you have not opened in weeks, deletes it.
 
 CSV columns: `id, type (food|water|kit|cash|aid), name, quantity, size, kcal_per_unit,
 category, litres_each, kit, check_interval_months, date, location, barcode,
-last_checked, notes, value_each, ingredient, ingredient_amount, inside, first_aid_kit`. For cash, `value_each` is in £ (e.g. quantity
+last_checked, notes, value_each, ingredient, ingredient_amount, inside, first_aid_kit, battery,
+battery_count, spare, charge_months, charge_date, match, status, portable, target_hours`. For cash, `value_each` is in £ (e.g. quantity
 10, value_each 20 for ten £20 notes); older files without it still import. Dates as YYYY-MM-DD or DD/MM/YYYY. Leave `id` blank for
 new rows.
 
@@ -51,6 +52,64 @@ calendar. Equipment is treated as a first aid kit from its name ("First aid
 kit", "IFAK"), or by setting it on the item. In the CSV, contents have type
 `aid` and `inside` holds the first aid kit's id (or its name if unique, or
 e.g. `First aid kit (Vehicle kit)`).
+
+## Kit lists: what's missing
+
+Each kit and first aid kit can have a "should contain" list. Open a kit,
+pick a suggested list (car winter kit, adult grab bag, child's bag, house
+power-cut kit, full or personal first aid kit; all in `templates.js`) and
+tap **Load**. Each line is ticked off by matching the names of what's logged
+in that kit, so "Folding Entrenching Tool" counts as the folding shovel.
+Every item counts towards one line only, and expired items don't count. Tap
+the circle-slash on a line that doesn't apply, or add your own line with
+optional match words (comma-separated; `-word` rules a word out, e.g.
+`blanket, -space`). Missing lines go on the shopping list. In the CSV, list
+lines have type `target` (with `kit`, or `inside` for a first aid kit) and
+use the `match` and `status` (`skip`) columns.
+
+## Shopping list
+
+Home › **Shopping list** gathers: missing kit-list lines, meal-plan
+ingredients short of the days target, water short of the target, spare
+batteries short of one set per device, and expired food and first aid
+items. Tick things as you buy them, and share the list (Messages, Notes)
+with the share button.
+
+## Days of supply per kit
+
+Grab bags and the car kit go with you, so their food and water are not
+counted in days at home. Each kit shows its own hours of supply for the
+household instead, against a target (24 h for a car kit and 72 h for a grab
+bag by default). "Goes with you" is guessed from the kit's name and can be
+changed in the kit's settings. Kit settings are saved as `kitinfo` rows in
+the CSV (`portable`, `target_hours`, and `check_interval_months`/`date` for
+the size check).
+
+Expired food never counts towards days of supply. The Food screen says what
+was left out and why.
+
+## Batteries and charging
+
+Set a battery type on any equipment (AA, AAA, … or Rechargeable) and how
+many it takes. Kit › **Batteries & charging** shows spare cells against one
+full set per device, the devices themselves, and a charging list for
+rechargeable kit with a reminder every 1, 3 or 6 months (on Home and in the
+calendar). Types not set yet are guessed from the item's details or notes
+(e.g. "2 x AA Batteries") and can be saved in one tap. Log spares as an
+equipment item marked "Spare battery stock", quantity = number of cells.
+
+## Children's size check
+
+In a child's bag, Kit settings › **Children's clothes and nappy sizes** sets
+a reminder every 3 or 6 months. Tap **Sizes checked** to move it on.
+
+## Tidy names and backups
+
+Kit and location names are suggested as you type, and a name that differs
+only in capitals or spacing is saved with the existing spelling. Settings ›
+**Tidy names** merges any that already differ, and a kit's settings can
+rename it or merge it into another kit. Home shows a reminder to export a
+backup when there has never been one, or the last was over 30 days ago.
 
 ## Cash counts
 
@@ -88,6 +147,8 @@ with signal (close and reopen it once more if it still shows the old one).
 | app.js | Screens, storage, kit checks, calendar, settings |
 | meals.js | Meal plan recipes, rotation and days-of-food maths |
 | firstaid.js | What counts as a first aid kit, and its label |
+| templates.js | Suggested kit lists from the household plan |
+| gaps.js | Kit-list matching, battery guesses, portable kits |
 | openfoodfacts.js | Barcode lookup, field mapping, on-device cache |
 | scanner.js | Camera scanning wrapper |
 | csv.js | CSV export / import with row-by-row validation |
