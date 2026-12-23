@@ -8,11 +8,13 @@ export const COLUMNS = [
   'id', 'type', 'name', 'quantity', 'size', 'kcal_per_unit', 'category',
   'litres_each', 'kit', 'check_interval_months', 'date', 'location',
   'barcode', 'last_checked', 'notes', 'value_each', 'ingredient', 'ingredient_amount',
-  'inside', 'first_aid_kit'
+  'inside', 'first_aid_kit', 'battery', 'battery_count', 'spare', 'charge_months', 'charge_date',
+  'match', 'status', 'portable', 'target_hours'
 ];
 
 import { INGREDIENTS } from './meals.js';
 import { isFirstAidKit, firstAidLabel } from './firstaid.js';
+import { BATTERIES } from './gaps.js';
 
 /** Accept an ingredient key (rice) or its name (Rice). '' if blank, null if unknown. */
 function ingredientKey(v) {
@@ -24,7 +26,8 @@ function ingredientKey(v) {
   return hit ? hit[0] : null;
 }
 
-const TYPES = ['food', 'water', 'kit', 'cash', 'aid'];
+/** target = a "should contain" line for a kit; kitinfo = one kit's settings. */
+const TYPES = ['food', 'water', 'kit', 'cash', 'aid', 'target', 'kitinfo'];
 
 /* ---------- writing ---------- */
 
@@ -41,7 +44,8 @@ export function itemsToCsv(items) {
       it.id, it.type, it.name, it.qty, it.size, it.kcalPerUnit, it.category,
       it.litresEach, it.kit, it.intervalMonths, it.date, it.location,
       it.barcode, it.lastChecked, it.notes, it.valueEach, it.ingredient, it.ingredientAmount,
-      it.inside, it.firstAid
+      it.inside, it.firstAid, it.battery, it.batteryCount, it.spare, it.chargeMonths, it.chargeDate,
+      it.match, it.status, it.portable, it.targetHours
     ].map(cell).join(','));
   }
   // BOM so Excel reads UTF-8 (e.g. "£", accents) correctly.
@@ -116,10 +120,10 @@ export function csvToItems(text, newId, existing = []) {
     const get = (name) => (col(name) >= 0 ? (r[col(name)] ?? '').trim() : '');
     const type = get('type').toLowerCase();
     const problems = [];
-    if (!TYPES.includes(type)) problems.push('type must be food, water, kit, cash or aid');
+    if (!TYPES.includes(type)) problems.push('type must be food, water, kit, cash, aid, target or kitinfo');
     if (!get('name')) problems.push('name is empty');
 
-    const NUMS = { qty: 'quantity', kcalPerUnit: 'kcal_per_unit', litresEach: 'litres_each', intervalMonths: 'check_interval_months', valueEach: 'value_each', ingredientAmount: 'ingredient_amount' };
+    const NUMS = { qty: 'quantity', kcalPerUnit: 'kcal_per_unit', litresEach: 'litres_each', intervalMonths: 'check_interval_months', valueEach: 'value_each', ingredientAmount: 'ingredient_amount', batteryCount: 'battery_count', chargeMonths: 'charge_months', targetHours: 'target_hours' };
     const fields = {};
     for (const [k, colName] of Object.entries(NUMS)) {
       fields[k] = num(get(colName));
@@ -130,6 +134,16 @@ export function csvToItems(text, newId, existing = []) {
     if (date === null) problems.push('date must be a real date as YYYY-MM-DD or DD/MM/YYYY');
     if (get('ingredient') && ingredientKey(get('ingredient')) === null) problems.push(`ingredient "${get('ingredient')}" is not in the meal plan`);
     if (lastChecked === null) problems.push('last_checked must be YYYY-MM-DD or DD/MM/YYYY');
+    const chargeDate = isoDate(get('charge_date'));
+    if (chargeDate === null) problems.push('charge_date must be YYYY-MM-DD or DD/MM/YYYY');
+    const battery = BATTERIES.find((b) => b.toLowerCase() === get('battery').toLowerCase()) || '';
+    if (get('battery') && !battery) problems.push(`battery must be one of ${BATTERIES.join(', ')}`);
+    const yesNo = (v) => ({ '': '', yes: 'yes', y: 'yes', true: 'yes', no: 'no', n: 'no', false: 'no' }[v.toLowerCase()]);
+    const spare = yesNo(get('spare')), portable = yesNo(get('portable'));
+    if (spare === undefined) problems.push('spare must be yes, no or blank');
+    if (portable === undefined) problems.push('portable must be yes, no or blank');
+    const status = get('status').toLowerCase();
+    if (status && status !== 'skip') problems.push('status must be skip or blank');
 
     const firstAid = { '': '', yes: 'yes', y: 'yes', true: 'yes', no: 'no', n: 'no', false: 'no' }[get('first_aid_kit').toLowerCase()];
     if (firstAid === undefined) problems.push('first_aid_kit must be yes, no or blank');
@@ -155,8 +169,17 @@ export function csvToItems(text, newId, existing = []) {
       barcode: get('barcode'),
       lastChecked,
       notes: get('notes'),
-      inside: type === 'aid' ? get('inside') : '',
-      firstAid: type === 'kit' ? firstAid : ''
+      inside: type === 'aid' || type === 'target' ? get('inside') : '',
+      firstAid: type === 'kit' ? firstAid : '',
+      battery: type === 'kit' ? battery : '',
+      batteryCount: type === 'kit' ? fields.batteryCount : null,
+      spare: type === 'kit' && spare === 'yes' ? 'yes' : '',
+      chargeMonths: type === 'kit' ? fields.chargeMonths : null,
+      chargeDate: type === 'kit' ? chargeDate : '',
+      match: type === 'target' ? get('match') : '',
+      status: type === 'target' ? status : '',
+      portable: type === 'kitinfo' ? portable : '',
+      targetHours: type === 'kitinfo' ? fields.targetHours : null
     };
     items.push(item);
     lineOf.set(item, line);
@@ -171,7 +194,7 @@ export function csvToItems(text, newId, existing = []) {
     return kits.filter((i) => isFirstAidKit(i) && (i.name.toLowerCase() === low || firstAidLabel(i).toLowerCase() === low));
   };
   const linked = items.filter((it) => {
-    if (it.type !== 'aid' || !it.inside) return true;
+    if ((it.type !== 'aid' && it.type !== 'target') || !it.inside) return true;
     let hits = link(it.inside, items);
     if (!hits.length) hits = link(it.inside, existing);
     if (hits.length === 1) { it.inside = hits[0].id; return true; }

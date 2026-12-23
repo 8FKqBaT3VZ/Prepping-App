@@ -66,6 +66,9 @@ a.card, button.card { text-decoration: none; color: var(--text); text-align: lef
 .mark.expiry { border-radius: 50%; background: var(--amber); }
 .mark.check { border-radius: 2px; background: var(--green); }
 .mark.service { border-radius: 50%; border: 2.5px solid var(--blue); }
+.mark.charge { border-radius: 2px; background: var(--blue); }
+.mark.size { border-radius: 2px; border: 2.5px solid var(--sand); }
+details > summary { list-style: revert; }
 
 .alert { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius); text-decoration: none; color: var(--text); }
 .alert.warn { background: var(--amber-bg); border: 1px solid var(--amber-line); }
@@ -119,7 +122,7 @@ a.card, button.card { text-decoration: none; color: var(--text); text-align: lef
 .cal-day[aria-pressed="true"] { background: var(--sand); color: var(--bg); border: 0; }
 .cal-day .marks { display: flex; gap: 3px; height: 10px; }
 .cal-day .mark { width: 7px; height: 7px; }
-.cal-day .mark.service { border-width: 2px; }
+.cal-day .mark.service, .cal-day .mark.size { border-width: 2px; }
 
 .empty { padding: 16px; border: 1px dashed var(--line-strong); border-radius: var(--radius); color: var(--muted); font-size: 14px; }
 .credits p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
