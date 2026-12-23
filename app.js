@@ -179,7 +179,7 @@ function aidSummary(items) {
 /* ---------- kit settings, target lists and batteries ---------- */
 
 /** Every field an item can have, so rows of any type have the same shape. */
-const blankItem = () => ({ qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, valueEach: null, ingredient: '', ingredientAmount: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', inside: '', firstAid: '', battery: '', batteryCount: null, spare: '', chargeMonths: null, chargeDate: '', match: '', status: '', portable: '', targetHours: null });
+const blankItem = () => ({ qty: 1, size: '', kcalPerUnit: null, category: '', litresEach: null, valueEach: null, ingredient: '', ingredientAmount: null, kit: '', intervalMonths: null, date: '', location: '', barcode: '', lastChecked: '', notes: '', inside: '', firstAid: '', battery: '', batteryCount: null, spare: '', chargeMonths: null, chargeDate: '', match: '', status: '', portable: '', targetHours: null, people: null });
 const kitInfo = (name) => db.items.find((i) => i.type === 'kitinfo' && i.kit === name);
 function kitInfoFor(name) {
   let k = kitInfo(name);
@@ -189,6 +189,8 @@ function kitInfoFor(name) {
 /** Grab bags and car kits travel with you, so their food and water aren't counted as days at home. */
 function kitPortable(name) { const k = kitInfo(name); return k && k.portable ? k.portable === 'yes' : looksPortable(name); }
 const kitHours = (name) => num(kitInfo(name)?.targetHours) || defaultKitHours(name);
+/** People a kit's food and water are for: set per kit, else 1 for a grab bag and the household for anything else. */
+const kitPeople = (name) => num(kitInfo(name)?.people) || (/grab|go[\s-]?bag|bug/i.test(name) ? 1 : db.settings.household);
 const targetsFor = (scope) => db.items.filter((t) => t.type === 'target' && (scope.inside ? t.inside === scope.inside : !t.inside && t.kit === scope.kit));
 /** What a target list is checked against: the kit's in-date contents. */
 const scopeItems = (scope) => (scope.inside ? aidIn(scope.inside) : db.items.filter((i) => !META_TYPES.has(i.type) && i.type !== 'aid' && kitOf(i) === scope.kit)).filter((i) => !isExpired(i));
@@ -464,9 +466,9 @@ const hoursTxt = (h) => (h >= 48 ? `${Math.floor(h / 24)} days${h % 24 >= 1 ? ` 
 function kitSupply(name) {
   const items = packedItems().filter((i) => kitOf(i) === name);
   const food = items.filter((i) => i.type === 'food' && !isExpired(i)), water = items.filter((i) => i.type === 'water');
-  const s = db.settings, kcal = kcalOf(food), litres = litresOf(water);
-  const foodH = kcal / (s.household * s.kcalPerPerson) * 24, waterH = litres / (s.household * s.litresPerDay) * 24;
-  return { kcal, litres, foodH, waterH, hours: Math.min(foodH, waterH), target: kitHours(name), any: food.length + water.length > 0 };
+  const s = db.settings, kcal = kcalOf(food), litres = litresOf(water), people = kitPeople(name);
+  const foodH = kcal / (people * s.kcalPerPerson) * 24, waterH = litres / (people * s.litresPerDay) * 24;
+  return { kcal, litres, foodH, waterH, people, hours: Math.min(foodH, waterH), target: kitHours(name), any: food.length + water.length > 0 };
 }
 function kitSupplyCard(name) {
   const k = kitSupply(name);
@@ -475,7 +477,7 @@ function kitSupplyCard(name) {
   const line = (label, amount, h, colour) => `<div class="stack" style="gap:6px"><div class="between small"><span>${label} · ${amount}</span><strong>${hoursTxt(h)}</strong></div><div class="bar"><div style="width:${pct(h)}%;background:${colour}"></div></div></div>`;
   return `<div class="card">
     <div class="between"><span class="eyebrow">Supply in this kit</span><span class="tiny muted">Target ${hoursTxt(k.target)}</span></div>
-    <div class="row" style="align-items:baseline;gap:8px"><span class="big" style="font-size:40px;color:var(--sand)">${hoursTxt(k.hours)}</span><span class="small muted">for ${s.household} ${s.household === 1 ? 'person' : 'people'}, limited by ${k.foodH <= k.waterH ? 'food' : 'water'}</span></div>
+    <div class="row" style="align-items:baseline;gap:8px"><span class="big" style="font-size:40px;color:var(--sand)">${hoursTxt(k.hours)}</span><span class="small muted">for ${k.people} ${k.people === 1 ? 'person' : 'people'}, limited by ${k.foodH <= k.waterH ? 'food' : 'water'}</span></div>
     ${line('Food', `${fmtNum(k.kcal)} kcal`, k.foodH, 'var(--sand)')}
     ${line('Water', `${fmtNum(k.litres)} L`, k.waterH, 'var(--blue)')}
     <div class="tiny muted">${s.kcalPerPerson.toLocaleString('en-GB')} kcal and ${s.litresPerDay} L per person per day. Expired food isn't counted.${kitPortable(name) ? ' This kit goes with you, so it isn\'t counted in days at home.' : ''}</div>
@@ -514,7 +516,9 @@ function kitSettingsBlock(name) {
         <option value="yes" ${portable ? 'selected' : ''}>Yes (grab bag, car)</option><option value="no" ${portable ? '' : 'selected'}>No (stays at home)</option></select></div>
       <div class="field"><label for="k-hours">Supply target</label><select id="k-hours" data-kitset="targetHours" data-kit="${esc(name)}">
         ${[12, 24, 48, 72, 168].map((h) => `<option value="${h}" ${kitHours(name) === h ? 'selected' : ''}>${hoursTxt(h)}</option>`).join('')}</select></div></div>
-    <div class="tiny muted" style="margin-top:-6px">Food and water in a kit that goes with you show here as hours of supply, not as days at home.</div>
+    <div class="field"><label for="k-people">Food and water for</label><select id="k-people" data-kitset="people" data-kit="${esc(name)}">
+      ${Array.from({ length: Math.max(db.settings.household, kitPeople(name)) }, (_, i) => i + 1).map((n) => `<option value="${n}" ${kitPeople(name) === n ? 'selected' : ''}>${n} ${n === 1 ? 'person' : 'people'}</option>`).join('')}</select></div>
+    <div class="tiny muted" style="margin-top:-6px">Food and water in a kit that goes with you show here as hours of supply, not as days at home. A grab bag is for 1 person unless you change it.</div>
     <div class="field"><label for="k-size">Children's clothes and nappy sizes</label><select id="k-size" data-kitset="intervalMonths" data-kit="${esc(name)}">
       ${[['', 'No size check'], ['3', 'Check every 3 months'], ['6', 'Check every 6 months']].map(([v, l]) => `<option value="${v}" ${months === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     ${months ? `<div class="between" style="align-items:center"><span class="small">Next size check ${k.date ? esc(fmtDate(k.date)) : ''}</span><button class="btn btn-secondary" data-action="size-checked" data-kit="${esc(name)}">Sizes checked</button></div>` : ''}
@@ -1022,7 +1026,7 @@ function saveDraft(another = false) {
     spare: type === 'kit' && d.spare === 'yes' ? 'yes' : '',
     chargeMonths: type === 'kit' && d.battery === 'Rechargeable' && d.spare !== 'yes' ? num(d.chargeMonths) : null,
     chargeDate: type === 'kit' && d.battery === 'Rechargeable' && d.spare !== 'yes' && num(d.chargeMonths) ? d.chargeDate || addMonths(todayISO(), num(d.chargeMonths)) : '',
-    match: '', status: '', portable: '', targetHours: null
+    match: '', status: '', portable: '', targetHours: null, people: null
   };
   if (idx >= 0) db.items[idx] = item; else db.items.push(item);
   save();
@@ -1216,6 +1220,7 @@ document.addEventListener('change', async (e) => {
     const k = kitInfoFor(t.dataset.kit), key = t.dataset.kitset;
     if (key === 'portable') k.portable = t.value;
     if (key === 'targetHours') k.targetHours = num(t.value);
+    if (key === 'people') k.people = num(t.value);
     if (key === 'intervalMonths') { k.intervalMonths = num(t.value); k.date = k.intervalMonths ? addMonths(todayISO(), k.intervalMonths) : ''; }
     save(); toast('Saved'); rerender();
   }
