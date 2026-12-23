@@ -51,6 +51,7 @@ export const TEMPLATES = {
       ['Mesh node', 1, 'heltec, node, meshtastic, t-beam'],
       ['Power bank and cable', 1, 'power bank, powerbank'],
       ['First aid kit', 1, 'first aid'],
+      ['Trauma dressing', 1, 'ecb, emergency care bandage, israeli, trauma dressing, emergency bandage, ambulance dressing'],
       ['Personal medication', 1, 'medication, prescription, medicine'],
       ['Water bottle', 1, 'water, bottle'],
       ['Water purification', 1, 'puritab, purification, purifier, filter, millbank'],
@@ -85,7 +86,7 @@ export const TEMPLATES = {
     lines: [
       ['Plasters', 20, 'plaster, band aid, bandaid, adhesive bandage, bandages adhesive, fabric bandage'],
       ['Sterile dressings', 4, 'dressing, non-adherent, gauze, pad, -eye'],
-      ['Large trauma dressing', 1, 'trauma dressing, ambulance dressing, israeli, emergency bandage, haemostatic, celox, abdominal'],
+      ['Large trauma dressing', 1, 'trauma dressing, ambulance dressing, israeli, ecb, emergency care bandage, emergency bandage, haemostatic, celox, abdominal'],
       ['Crepe or conforming bandage', 2, 'crepe, conforming, elastic bandage, roller bandage'],
       ['Triangular bandage', 1, 'triangular'],
       ['Tape', 1, 'tape'],
@@ -111,7 +112,7 @@ export const TEMPLATES = {
     lines: [
       ['Plasters', 10, 'plaster, band aid, bandaid, adhesive bandage, fabric bandage'],
       ['Sterile dressing', 2, 'dressing, gauze, pad, -eye'],
-      ['Trauma dressing', 1, 'trauma dressing, ambulance dressing, israeli, emergency bandage, haemostatic, celox'],
+      ['Trauma dressing', 1, 'trauma dressing, ambulance dressing, israeli, ecb, emergency care bandage, emergency bandage, haemostatic, celox'],
       ['Tape', 1, 'tape'],
       ['Gloves', 2, 'glove'],
       ['Antiseptic wipes', 5, 'antiseptic, alcohol, cleansing, wipe'],
