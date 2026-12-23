@@ -9,7 +9,7 @@ import { TEMPLATES, suggestTemplate } from './templates.js';
 import { targetStatus, BATTERIES, guessBattery, looksPortable, defaultKitHours, nameKey } from './gaps.js';
 import { INGREDIENTS, STAPLES, matchIngredient, recipeBatches, RECIPES, recipeById, ROTATION, ROTATION_LABEL, PLAN_HOUSEHOLD, planDays, needsFor, amountFromSize, fmtAmount } from './meals.js';
 
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const STORE_KEY = 'pst-data-v1';
 const DEFAULT_KITS = ['Grab bag', 'Vehicle kit', 'Home power & light', 'Comms', 'First aid'];
 const CASH_COUNT_MONTHS = 3; // cash is always counted every 3 months
@@ -498,7 +498,7 @@ function targetBlock(scope, label) {
   return `<div class="stack"><div class="between"><h2>Should contain</h2><span class="tiny muted">${gaps.length ? (missing ? `${missing} of ${active.length} missing` : 'Nothing missing') : 'No list yet'}</span></div>
     ${gaps.length ? `<div class="tiny muted">Ticked off from what's logged in this kit, by name. Tap ${ICON.skip.replace('<svg', '<svg style="width:14px;height:14px;vertical-align:-2px"')} if a line doesn't apply. Missing lines go on the shopping list.</div>${gaps.map(row).join('')}` : `<div class="tiny muted">Load a suggested list from the household plan, or add your own lines. The app then shows what's missing and adds it to the shopping list.</div>`}
     <div class="row" style="gap:8px;align-items:flex-end"><div class="field" style="flex:1"><label for="t-tpl">Suggested list</label><select id="t-tpl">${opts.map(([k, v]) => `<option value="${k}" ${k === pick ? 'selected' : ''}>${esc(v.name)} (${v.lines.length})</option>`).join('')}</select></div>
-      <button class="btn btn-secondary" data-action="target-load" ${attr}>${gaps.length ? 'Add missing lines' : 'Load'}</button></div>
+      <button class="btn btn-secondary" data-action="target-load" ${attr}>${gaps.length ? 'Update list' : 'Load'}</button></div>
     <details class="card" style="padding:12px"><summary class="small" style="font-weight:600;cursor:pointer">Add your own line</summary>
       <div class="stack" style="gap:10px;margin-top:10px">
         <div class="grid2"><div class="field"><label for="t-name">Item</label><input id="t-name" type="text" placeholder="e.g. Tow rope"></div><div class="field"><label for="t-qty">How many</label><input id="t-qty" type="number" inputmode="numeric" min="1" step="1" value="1"></div></div>
@@ -1132,9 +1132,11 @@ document.addEventListener('click', async (e) => {
     case 'target-load': {
       const tpl = TEMPLATES[document.getElementById('t-tpl')?.value]; if (!tpl) break;
       const scope = el.dataset.inside ? { inside: el.dataset.inside } : { kit: el.dataset.kit };
-      const have = new Set(targetsFor(scope).map((x) => nameKey(x.name)));
-      const add = tpl.lines.filter(([n]) => !have.has(nameKey(n))).map(([name, qty, match]) => ({ ...blankItem(), id: newId(), type: 'target', name, qty, match, kit: scope.kit || '', inside: scope.inside || '' }));
-      db.items.push(...add); save(); toast(add.length ? `${add.length} line${add.length === 1 ? '' : 's'} added` : 'Every line is already on the list'); rerender(); break;
+      const existing = new Map(targetsFor(scope).map((x) => [nameKey(x.name), x]));
+      // Lines already on the list pick up the template's latest match words.
+      tpl.lines.forEach(([n, , match]) => { const x = existing.get(nameKey(n)); if (x) x.match = match; });
+      const add = tpl.lines.filter(([n]) => !existing.has(nameKey(n))).map(([name, qty, match]) => ({ ...blankItem(), id: newId(), type: 'target', name, qty, match, kit: scope.kit || '', inside: scope.inside || '' }));
+      db.items.push(...add); save(); toast(add.length ? `${add.length} line${add.length === 1 ? '' : 's'} added` : 'List up to date'); rerender(); break;
     }
     case 'target-add': {
       const name = document.getElementById('t-name')?.value.trim(); if (!name) { toast('Name the item'); break; }
