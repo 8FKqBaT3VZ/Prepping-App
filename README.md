@@ -39,7 +39,7 @@ removing data for a web app you have not opened in weeks, deletes it.
 CSV columns: `id, type (food|water|kit|cash|aid), name, quantity, size, kcal_per_unit,
 category, litres_each, kit, check_interval_months, date, location, barcode,
 last_checked, notes, value_each, ingredient, ingredient_amount, inside, first_aid_kit, battery,
-battery_count, spare, charge_months, charge_date, match, status, portable, target_hours`. For cash, `value_each` is in £ (e.g. quantity
+battery_count, spare, charge_months, charge_date, match, status, portable, target_hours, people`. For cash, `value_each` is in £ (e.g. quantity
 10, value_each 20 for ten £20 notes); older files without it still import. Dates as YYYY-MM-DD or DD/MM/YYYY. Leave `id` blank for
 new rows.
 
@@ -80,9 +80,9 @@ with the share button.
 Grab bags and the car kit go with you, so their food and water are not
 counted in days at home. Each kit shows its own hours of supply for the
 household instead, against a target (24 h for a car kit and 72 h for a grab
-bag by default). "Goes with you" is guessed from the kit's name and can be
+bag by default). A grab bag counts for 1 person and anything else for the whole household; change it in the kit's settings. "Goes with you" is guessed from the kit's name and can be
 changed in the kit's settings. Kit settings are saved as `kitinfo` rows in
-the CSV (`portable`, `target_hours`, and `check_interval_months`/`date` for
+the CSV (`portable`, `target_hours`, `people`, and `check_interval_months`/`date` for
 the size check).
 
 Expired food never counts towards days of supply. The Food screen says what

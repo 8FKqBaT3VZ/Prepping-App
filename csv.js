@@ -9,7 +9,7 @@ export const COLUMNS = [
   'litres_each', 'kit', 'check_interval_months', 'date', 'location',
   'barcode', 'last_checked', 'notes', 'value_each', 'ingredient', 'ingredient_amount',
   'inside', 'first_aid_kit', 'battery', 'battery_count', 'spare', 'charge_months', 'charge_date',
-  'match', 'status', 'portable', 'target_hours'
+  'match', 'status', 'portable', 'target_hours', 'people'
 ];
 
 import { INGREDIENTS } from './meals.js';
@@ -45,7 +45,7 @@ export function itemsToCsv(items) {
       it.litresEach, it.kit, it.intervalMonths, it.date, it.location,
       it.barcode, it.lastChecked, it.notes, it.valueEach, it.ingredient, it.ingredientAmount,
       it.inside, it.firstAid, it.battery, it.batteryCount, it.spare, it.chargeMonths, it.chargeDate,
-      it.match, it.status, it.portable, it.targetHours
+      it.match, it.status, it.portable, it.targetHours, it.people
     ].map(cell).join(','));
   }
   // BOM so Excel reads UTF-8 (e.g. "£", accents) correctly.
@@ -123,7 +123,7 @@ export function csvToItems(text, newId, existing = []) {
     if (!TYPES.includes(type)) problems.push('type must be food, water, kit, cash, aid, target or kitinfo');
     if (!get('name')) problems.push('name is empty');
 
-    const NUMS = { qty: 'quantity', kcalPerUnit: 'kcal_per_unit', litresEach: 'litres_each', intervalMonths: 'check_interval_months', valueEach: 'value_each', ingredientAmount: 'ingredient_amount', batteryCount: 'battery_count', chargeMonths: 'charge_months', targetHours: 'target_hours' };
+    const NUMS = { qty: 'quantity', kcalPerUnit: 'kcal_per_unit', litresEach: 'litres_each', intervalMonths: 'check_interval_months', valueEach: 'value_each', ingredientAmount: 'ingredient_amount', batteryCount: 'battery_count', chargeMonths: 'charge_months', targetHours: 'target_hours', people: 'people' };
     const fields = {};
     for (const [k, colName] of Object.entries(NUMS)) {
       fields[k] = num(get(colName));
@@ -179,7 +179,8 @@ export function csvToItems(text, newId, existing = []) {
       match: type === 'target' ? get('match') : '',
       status: type === 'target' ? status : '',
       portable: type === 'kitinfo' ? portable : '',
-      targetHours: type === 'kitinfo' ? fields.targetHours : null
+      targetHours: type === 'kitinfo' ? fields.targetHours : null,
+      people: type === 'kitinfo' ? fields.people : null
     };
     items.push(item);
     lineOf.set(item, line);

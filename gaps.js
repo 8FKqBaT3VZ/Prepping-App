@@ -27,7 +27,7 @@ export function matchesTarget(t, it) {
   const { inc, exc } = parseMatch(t.match, t.name);
   const text = norm(it.name);
   if (exc.some((p) => phraseIn(p, text))) return false;
-  return inc.some((p) => (p === '=spare' ? it.spare === 'yes' : phraseIn(p, text)));
+  return inc.some((p) => (p === '=spare' ? it.spare === 'yes' : p === '=food' ? it.type === 'food' : phraseIn(p, text)));
 }
 
 /**

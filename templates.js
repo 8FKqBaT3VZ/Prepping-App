@@ -6,7 +6,7 @@
  * any phrase matches its name (every word in the phrase must start a word in
  * the name). A phrase starting with "-" rules an item out, e.g.
  * "blanket, -space" counts a fleece blanket but not a space blanket. "=spare"
- * counts items marked as spare battery stock. Blank match words mean "use the
+ * counts items marked as spare battery stock, "=food" any food item. Blank match words mean "use the
  * line's name".
  */
 
@@ -51,16 +51,17 @@ export const TEMPLATES = {
       ['Mesh node', 1, 'heltec, node, meshtastic, t-beam'],
       ['Power bank and cable', 1, 'power bank, powerbank'],
       ['First aid kit', 1, 'first aid'],
+      ['Trauma dressing', 1, 'ecb, emergency care bandage, israeli, trauma dressing, emergency bandage, ambulance dressing'],
       ['Personal medication', 1, 'medication, prescription, medicine'],
       ['Water bottle', 1, 'water, bottle'],
       ['Water purification', 1, 'puritab, purification, purifier, filter, millbank'],
-      ['Food (3 days)', 1, 'ration, bar, oatcake, meal, snack'],
+      ['Food (3 days)', 1, '=food'],
       ['Warm layer', 1, 'jacket, fleece, jumper, coat, warm layer'],
       ['Waterproof', 1, 'waterproof, poncho, rain'],
       ['Foil blanket', 1, 'space blanket, foil blanket, emergency blanket'],
       ['Documents pouch', 1, 'document, passport, certificate'],
       ['Cash', 1, 'cash, notes, coins'],
-      ['Notebook and pen', 1, 'notebook, pen, pencil'],
+      ['Notebook and pen', 1, 'notebook, notepad, note pad, pen, pencil'],
       ['Knife or multitool', 1, 'knife, multitool, multi-tool, leatherman, gerber'],
       ['Whistle', 1, 'whistle'],
       ['Masks (FFP2/FFP3)', 2, 'mask, ffp'],
@@ -74,7 +75,7 @@ export const TEMPLATES = {
       ['Wipes', 1, 'wipes'],
       ['Change of clothes', 2, 'clothes, outfit, sleepsuit, vest, trousers, top, leggings'],
       ['Warm layer and hat', 1, 'fleece, jumper, hat, coat, jacket'],
-      ['Snacks', 4, 'snack, pouch, raisin, bar, biscuit'],
+      ['Snacks', 4, '=food'],
       ['Cup or bottle', 1, 'cup, beaker, sippy, bottle, -water'],
       ['Comfort toy', 1, 'toy, teddy, comforter, bunny'],
       ['Hygiene pack', 1, 'hygiene, nappy bag, cream']
@@ -83,9 +84,9 @@ export const TEMPLATES = {
   firstaid: {
     name: 'First aid kit (full)',
     lines: [
-      ['Plasters', 20, 'plaster, adhesive bandage, bandages adhesive, fabric bandage'],
+      ['Plasters', 20, 'plaster, band aid, bandaid, adhesive bandage, bandages adhesive, fabric bandage'],
       ['Sterile dressings', 4, 'dressing, non-adherent, gauze, pad, -eye'],
-      ['Large trauma dressing', 1, 'trauma dressing, ambulance dressing, israeli, emergency bandage, haemostatic, celox, abdominal'],
+      ['Large trauma dressing', 1, 'trauma dressing, ambulance dressing, israeli, ecb, emergency care bandage, emergency bandage, haemostatic, celox, abdominal'],
       ['Crepe or conforming bandage', 2, 'crepe, conforming, elastic bandage, roller bandage'],
       ['Triangular bandage', 1, 'triangular'],
       ['Tape', 1, 'tape'],
@@ -109,9 +110,9 @@ export const TEMPLATES = {
   personal: {
     name: 'First aid kit (personal)',
     lines: [
-      ['Plasters', 10, 'plaster, adhesive bandage, fabric bandage'],
+      ['Plasters', 10, 'plaster, band aid, bandaid, adhesive bandage, fabric bandage'],
       ['Sterile dressing', 2, 'dressing, gauze, pad, -eye'],
-      ['Trauma dressing', 1, 'trauma dressing, ambulance dressing, israeli, emergency bandage, haemostatic, celox'],
+      ['Trauma dressing', 1, 'trauma dressing, ambulance dressing, israeli, ecb, emergency care bandage, emergency bandage, haemostatic, celox'],
       ['Tape', 1, 'tape'],
       ['Gloves', 2, 'glove'],
       ['Antiseptic wipes', 5, 'antiseptic, alcohol, cleansing, wipe'],
